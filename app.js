@@ -33,10 +33,16 @@ const today = () => new Date().toLocaleDateString("en-CA");
 const other = (p) => (p === "A" ? "B" : "A");
 
 // ── Room and player ───────────────────────────────────────────────────────
+// A room is made once and remembered on each phone. The link carries the room code and,
+// for the invite, the seat (A = whoever made the room, B = the person invited).
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
 const params = new URLSearchParams(location.hash.slice(1));
-const room = params.get("room") || localStorage.getItem("room");
-let me = params.get("me") || localStorage.getItem("me_" + room);
-if (room) localStorage.setItem("room", room);
+const room = params.get("room") || (params.get("new") ? null : store.get("room"));
+let me = params.get("me") || (room && store.get("me_" + room));
+window.addEventListener("hashchange", () => location.reload());
 
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
@@ -45,35 +51,112 @@ let offset = 0;
 onValue(ref(db, ".info/serverTimeOffset"), (s) => (offset = s.val() || 0));
 const now = () => Date.now() + offset;
 
-const EMPTY = { players: {}, totals: {}, days: {}, history: {}, live: null, shop: {}, redeemed: {}, kudos: {} };
+const EMPTY = { meta: {}, players: {}, totals: {}, days: {}, history: {}, live: null, shop: {}, redeemed: {}, kudos: {} };
 let state = { ...EMPTY };
-const name = (p) => state.players?.[p]?.name || (p === "A" ? "Shubham" : "Partner");
+let loaded = false;
+const name = (p) => state.players?.[p]?.name || (p === me ? "You" : "Your partner");
+const named = (p) => !!state.players?.[p]?.name;
+const site = location.origin + location.pathname;
+const inviteLink = () => `${site}#room=${room}&me=${other(me)}`;
+const myLink = () => `${site}#room=${room}&me=${me}`;
 
-if (!room || room.length < 24) {
-  $("#app").replaceChildren(h("main", { class: "center" },
-    h("h1", {}, "Shubh Games"),
-    h("p", {}, "This is a private game room, and this address has no room code in it."),
-    h("p", { class: "mute" }, "Shubham: open the Games tile in the Shubh Bol app. It opens your room as you."),
-    h("p", { class: "mute" }, "Friend: open the link Shubham sent you (it ends with your room code)."),
+function savedRooms() { try { return JSON.parse(store.get("rooms") || "[]"); } catch { return []; } }
+function rememberRoom(code, seat, roomName) {
+  const list = savedRooms().filter((r) => r.code !== code);
+  store.set("rooms", JSON.stringify([{ code, me: seat, name: roomName || "" }, ...list].slice(0, 8)));
+  store.set("room", code);
+  store.set("me_" + code, seat);
+}
+
+function newCode() {
+  const abc = "abcdefghijkmnpqrstuvwxyz23456789";
+  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => abc[b % 32]).join("");
+}
+
+function codeFrom(text) {
+  const t = (text || "").trim();
+  const m = t.match(/room=([a-z0-9]{24,})/i);
+  if (m) return m[1];
+  return /^[a-z0-9]{24,}$/i.test(t) ? t : null;
+}
+
+
+function landing() {
+  const rooms = savedRooms();
+  const create = async () => {
+    const rn = $("#rn").value.trim(), yn = $("#yn").value.trim();
+    if (!rn || !yn) { $("#err1").textContent = "Please fill in both."; return; }
+    const code = newCode();
+    await update(ref(db, `rooms/${code}`), { meta: { name: rn.slice(0, 40), createdAt: serverTimestamp() }, players: { A: { name: yn.slice(0, 20) } } });
+    rememberRoom(code, "A", rn);
+    location.hash = `room=${code}&me=A`;
+  };
+  const join = () => {
+    const code = codeFrom($("#jl").value);
+    if (!code) { $("#err2").textContent = "Paste the whole link you were sent."; return; }
+    location.hash = `room=${code}`;
+  };
+  $("#app").replaceChildren(h("main", {},
+    header("Play together"),
+    rooms.length ? card(h("div", { class: "kicker" }, "YOUR ROOMS"),
+      rooms.map((r) => h("button", { class: "tile wide", onclick: () => { location.hash = `room=${r.code}&me=${r.me}`; } },
+        h("div", { class: "tt" }, r.name || "Our room"), h("div", { class: "mute" }, "Open")))) : null,
+    card(h("div", { class: "kicker" }, "MAKE A NEW ROOM"),
+      h("p", { class: "mute" }, "Do this once. The room keeps your scores, streak and history for good."),
+      h("label", {}, "Room name"), h("input", { id: "rn", placeholder: "e.g. Shubham & Riya" }),
+      h("label", {}, "Your name"), h("input", { id: "yn", placeholder: "Your name" }),
+      h("div", { id: "err1", class: "err" }),
+      h("button", { class: "primary", onclick: create }, "Create room")),
+    card(h("div", { class: "kicker" }, "JOIN A ROOM"),
+      h("p", { class: "mute" }, "Got a link? Just tap it. Or paste it here."),
+      h("input", { id: "jl", placeholder: "Paste the link" }),
+      h("div", { id: "err2", class: "err" }),
+      h("button", { class: "chip", onclick: join }, "Join")),
   ));
-} else start();
+}
 
 async function start() {
   // The whole room, fresh each time: a cleared game must disappear on both phones.
-  onValue(R(), (s) => { state = { ...EMPTY, ...(s.val() || {}) }; render(); });
-  if (!me) {
-    // First visit: take the free seat. Shubham's app always opens as A.
-    const snap = await new Promise((res) => onValue(R("players"), res, { onlyOnce: true }));
-    const players = snap.val() || {};
-    // Shubham's app always opens as A (its link says so); anyone else is B.
-    me = players.A || !players.B ? "B" : "A";
-    localStorage.setItem("me_" + room, me);
-  }
-  localStorage.setItem("me_" + room, me);
+  onValue(R(), (s) => {
+    const prev = state, first = !loaded;
+    state = { ...EMPTY, ...(s.val() || {}) };
+    loaded = true;
+    if (me) {
+      const o = other(me);
+      if (first) {}
+      else if (!prev.players?.[o]?.name && named(o)) toast(`${name(o)} joined the room 🎉`);
+      else if (prev.players?.[o] && !prev.players[o].online && state.players?.[o]?.online) toast(`${name(o)} is here now`);
+      if (state.meta?.name) rememberRoom(room, me, state.meta.name);
+    }
+    render();
+  });
+  if (me) takeSeat(me);
+  setInterval(tick, 500);
+}
+
+function takeSeat(seat) {
+  me = seat;
+  rememberRoom(room, me, state.meta?.name);
   const mine = R(`players/${me}`);
   update(mine, { online: true, seen: serverTimestamp() });
   onDisconnect(mine).update({ online: false, seen: serverTimestamp() });
-  setInterval(tick, 500);
+  render();
+}
+
+let toastTimer;
+function toast(text) {
+  let t = $("#toast");
+  if (!t) { t = h("div", { id: "toast", class: "toast" }); document.body.append(t); }
+  t.textContent = text; t.classList.add("show");
+  if (navigator.vibrate) navigator.vibrate(80);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+
+async function share() {
+  const url = inviteLink();
+  const text = `Join me for English games: ${url}`;
+  if (navigator.share) { try { await navigator.share({ title: state.meta?.name || "Shubh Games", text: "Join me for English games", url }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  try { await navigator.clipboard.writeText(text); toast("Link copied. Paste it in Botim."); } catch { prompt("Copy this link:", url); }
 }
 
 // ── Actions on the shared game (transactions, so both phones agree) ──────
@@ -365,38 +448,99 @@ function streak() {
 }
 
 let view = "home";
-function render() {
+// Redraw without losing what someone is typing (the room changes whenever the other phone does anything).
+function paint(node) {
   const root = $("#app");
+  const typed = {}; root.querySelectorAll("input[id]").forEach((i) => (typed[i.id] = i.value));
+  const focus = document.activeElement?.id;
+  root.replaceChildren(node);
+  for (const [id, v] of Object.entries(typed)) { const i = document.getElementById(id); if (i && v) i.value = v; }
+  if (focus) document.getElementById(focus)?.focus();
+}
+
+function render() {
+  if (!loaded) return paint(h("main", { class: "center" }, h("p", { class: "mute" }, "Opening your room…")));
+  if (!me) return paint(seatScreen());
+  if (!named(me) || !state.meta?.name) return paint(setupScreen());
   const l = state.live;
-  if (l && view !== "history" && view !== "rewards") return root.replaceChildren(gameScreen(l));
-  if (view === "history") return root.replaceChildren(historyScreen());
-  if (view === "rewards") return root.replaceChildren(rewardsScreen());
-  root.replaceChildren(homeScreen());
+  if (l && view !== "history" && view !== "rewards") return paint(gameScreen(l));
+  if (view === "history") return paint(historyScreen());
+  if (view === "rewards") return paint(rewardsScreen());
+  paint(homeScreen());
 }
 
 function header(title, back) {
   return h("header", {},
     back ? h("button", { class: "icon", onclick: back }, "←") : null,
-    h("div", {}, h("div", { class: "kicker" }, "SHUBH GAMES"), h("h1", {}, title)),
+    h("div", {}, h("div", { class: "kicker" }, (state.meta?.name || "SHUBH GAMES").toUpperCase()), h("h1", {}, title)),
   );
+}
+
+// Who is opening this room on this phone? Only asked when the link doesn't say.
+function seatScreen() {
+  const free = ["A", "B"].find((k) => !named(k));
+  if (free) { queueMicrotask(() => takeSeat(free)); return h("main", { class: "center" }, h("p", { class: "mute" }, "Joining…")); }
+  return h("main", {}, header("Who are you?"),
+    h("p", { class: "mute" }, "This room already has two players. Tap your name."),
+    ["A", "B"].map((k) => h("button", { class: "tile wide", onclick: () => takeSeat(k) }, h("div", { class: "tt" }, state.players[k].name))));
+}
+
+// First time on this phone: name the room (if nobody has) and yourself.
+function setupScreen() {
+  const needRoom = !state.meta?.name, needMe = !named(me);
+  const host = named(other(me)) ? state.players[other(me)].name : null;
+  const save = () => {
+    const rn = needRoom ? $("#rn").value.trim() : state.meta.name;
+    const yn = needMe ? $("#yn").value.trim() : state.players[me].name;
+    if (!rn || !yn) { $("#err").textContent = "Please fill in " + (needRoom && needMe ? "both." : "the name."); return; }
+    const u = {};
+    if (needRoom) { u["meta/name"] = rn.slice(0, 40); u["meta/createdAt"] = serverTimestamp(); }
+    u[`players/${me}/name`] = yn.slice(0, 20);
+    update(R(), u);
+  };
+  return h("main", {}, header(host ? `${host} invited you` : "Set up your room"),
+    card(
+      host ? h("p", {}, `Welcome! You're joining ${state.meta?.name ? "“" + state.meta.name + "”" : host + "'s room"}. Your games, scores and streak are shared live with ${host}.`) : null,
+      needRoom ? [h("label", {}, "Room name"), h("input", { id: "rn", placeholder: "e.g. Shubham & Riya" })] : null,
+      needMe ? [h("label", {}, "Your name"), h("input", { id: "yn", placeholder: "Your name", autocomplete: "given-name" })] : null,
+      h("div", { id: "err", class: "err" }),
+      h("button", { class: "primary", onclick: save }, host ? "Join" : "Save")));
 }
 
 function scoreboard() {
   const t = state.totals || {};
   const p = (k) => h("div", { class: "player" + (k === me ? " me" : "") },
-    h("div", { class: "dot " + (state.players?.[k]?.online ? "on" : "") }), h("div", { class: "pname" }, name(k)), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
+    h("div", { class: "dot " + (state.players?.[k]?.online ? "on" : "") }), h("div", { class: "pname" }, named(k) ? state.players[k].name : "Waiting…"), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
   return h("div", { class: "board" }, p("A"), h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, streak()), h("div", { class: "mute" }, "day streak")), p("B"));
 }
 
+function ago(ts) {
+  if (!ts) return "not yet";
+  const m = Math.round((now() - ts) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+}
+
 function homeScreen() {
-  const nameBox = !state.players?.[me]?.name ? card(h("div", { class: "kicker" }, "YOUR NAME"),
-    h("div", { class: "row" }, h("input", { id: "nm", placeholder: "Your name" }), h("button", { class: "primary", onclick: () => { const v = $("#nm").value.trim(); if (v) update(R(`players/${me}`), { name: v.slice(0, 20) }); } }, "Save"))) : null;
+  const o = other(me);
+  const partnerIn = named(o);
+  const online = state.players?.[o]?.online;
   const week = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
-  return h("main", {}, header("Play together"), nameBox, scoreboard(),
+  const status = !partnerIn
+    ? card(h("div", { class: "kicker" }, "STEP 2 · INVITE YOUR PARTNER"),
+        h("p", {}, "Send the invite link. When they open it and type their name, they appear here and the games unlock."),
+        h("button", { class: "primary", onclick: share }, "Send invite link"),
+        h("p", { class: "mute" }, "Waiting for your partner to join…"))
+    : h("div", { class: "status" + (online ? " on" : "") }, online ? `${name(o)} is here now. Pick a game — it opens on both phones.` : `${name(o)} is not on the page (last here ${ago(state.players?.[o]?.seen)}). Start a game and it'll be waiting for them.`);
+  return h("main", {}, header("Play together"), status, scoreboard(),
     h("div", { class: "week" }, week.map((d) => { const k = d.toLocaleDateString("en-CA"); return h("div", { class: "day" + (state.days?.[k] ? " done" : "") }, h("div", { class: "mute" }, d.toLocaleDateString("en", { weekday: "narrow" })), h("div", {}, d.getDate())); })),
     h("div", { class: "kicker" }, "GAMES"),
-    h("div", { class: "grid" }, Object.entries(GAMES).map(([id, g]) => h("button", { class: "tile", onclick: () => newGame(id) }, h("div", { class: "tt" }, g.title), h("div", { class: "mute" }, `~${g.minutes} min`)))),
-    h("div", { class: "row" }, h("button", { class: "chip", onclick: () => { view = "history"; render(); } }, "History"), h("button", { class: "chip", onclick: () => { view = "rewards"; render(); } }, "Rewards")),
+    h("div", { class: "grid" + (partnerIn ? "" : " locked") }, Object.entries(GAMES).map(([id, g]) => h("button", { class: "tile", disabled: !partnerIn, onclick: () => newGame(id) }, h("div", { class: "tt" }, g.title), h("div", { class: "mute" }, `~${g.minutes} min`)))),
+    h("div", { class: "row" },
+      h("button", { class: "chip", onclick: () => { view = "history"; render(); } }, "History"),
+      h("button", { class: "chip", onclick: () => { view = "rewards"; render(); } }, "Rewards"),
+      partnerIn ? h("button", { class: "chip", onclick: share }, "Invite link") : null,
+      h("button", { class: "chip", onclick: () => { const v = prompt("Your name", state.players[me].name); if (v && v.trim()) update(R(`players/${me}`), { name: v.trim().slice(0, 20) }); } }, "My name"),
+      h("button", { class: "chip", onclick: () => { location.hash = "new=1"; } }, "Other rooms")),
   );
 }
 
@@ -449,3 +593,7 @@ function rewardsScreen() {
     redeemed.length ? card(h("div", { class: "kicker" }, "REDEEMED"), redeemed.map((r) => h("div", { class: "mute" }, `${name(r.by)} · ${r.name} (${r.price}) · ${r.day}`))) : null,
   );
 }
+
+// Start only after everything above exists.
+if (!room || room.length < 24) landing();
+else start();

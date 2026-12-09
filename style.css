@@ -54,3 +54,12 @@ input { font: 16px Barlow, sans-serif; padding: 12px; border: 1px solid var(--li
 .log { max-height: 180px; overflow: auto; font-size: 13px; color: var(--mute); }
 details summary { cursor: pointer; color: var(--mute); font-size: 14px; }
 ul { margin: 0; padding-left: 18px; }
+label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; color: var(--mute); margin-bottom: -6px; }
+.err { color: var(--bad); font-size: 14px; min-height: 0; }
+.err:empty { display: none; }
+.tile.wide { flex-direction: row; justify-content: space-between; align-items: center; min-height: 0; width: 100%; }
+.grid.locked .tile { opacity: .35; }
+.status { padding: 12px 14px; border-left: 3px solid var(--line); color: var(--mute); font-size: 15px; }
+.status.on { border-color: var(--good); color: var(--text); }
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translate(-50%, 40px); opacity: 0; background: var(--text); color: var(--bg); padding: 12px 18px; font: 600 16px "Barlow Condensed", sans-serif; transition: .25s; pointer-events: none; max-width: calc(100% - 32px); z-index: 9; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
