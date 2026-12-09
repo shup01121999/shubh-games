@@ -52,7 +52,9 @@ const name = (p) => state.players?.[p]?.name || (p === "A" ? "Shubham" : "Partne
 if (!room || room.length < 24) {
   $("#app").replaceChildren(h("main", { class: "center" },
     h("h1", {}, "Shubh Games"),
-    h("p", {}, "Open the link Shubham sent you to join your room."),
+    h("p", {}, "This is a private game room, and this address has no room code in it."),
+    h("p", { class: "mute" }, "Shubham: open the Games tile in the Shubh Bol app. It opens your room as you."),
+    h("p", { class: "mute" }, "Friend: open the link Shubham sent you (it ends with your room code)."),
   ));
 } else start();
 
