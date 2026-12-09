@@ -63,3 +63,11 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .status.on { border-color: var(--good); color: var(--text); }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translate(-50%, 40px); opacity: 0; background: var(--text); color: var(--bg); padding: 12px 18px; font: 600 16px "Barlow Condensed", sans-serif; transition: .25s; pointer-events: none; max-width: calc(100% - 32px); z-index: 9; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.freezes { margin-top: 4px; font: 600 14px "Barlow Condensed", sans-serif; color: var(--acc); }
+.freezes.none { opacity: .45; }
+.nudge { padding: 10px 14px; border-left: 3px solid var(--acc); display: flex; flex-direction: column; gap: 4px; font-size: 15px; }
+.level { display: flex; flex-direction: column; gap: 6px; }
+.level .bar { height: 6px; background: var(--fill); }
+.level .bar div { height: 100%; background: var(--acc); }
+.small { font-size: 13px; }
+.day.frozen { border-color: var(--acc); color: var(--acc); background: repeating-linear-gradient(45deg, transparent 0 4px, var(--fill) 4px 8px); }

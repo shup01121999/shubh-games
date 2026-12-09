@@ -144,3 +144,57 @@ export const SYNONYM_WORDS = [
   "cheap", "famous", "careful", "honest", "sad", "afraid", "build", "change", "choose", "improve", "explain", "enough",
   "often", "really", "think", "talk", "walk", "look", "get", "make", "good", "bad", "nice", "interesting", "useful",
 ];
+
+// ── Harder prompts, used as the pair level rises (level 4+: mixed in; level 7+: mostly these) ──
+// Band 7-9 language: abstract Part 3 topics, less common words, longer sentences to paraphrase.
+
+export const JAM_TOPICS_HARD = [
+  "Should governments tax unhealthy food?", "Is privacy still possible in the digital age?", "The value of failure",
+  "Why some traditions disappear and others survive", "Should art be funded with public money?",
+  "Is it ethical to keep animals in zoos?", "How cities could be designed for older people",
+  "The influence of advertising on children", "Should voting be compulsory?", "Is space exploration worth the cost?",
+  "Why people believe conspiracy theories", "The responsibilities of rich countries towards poorer ones",
+  "Will artificial intelligence make education fairer?", "Should museums return objects to their countries of origin?",
+  "The role of luck in success", "Is tourism a blessing or a curse for local people?",
+  "Why young people are moving away from the countryside", "Should university courses be judged by graduates' salaries?",
+  "Can a four-day working week work?", "The pressure to be productive all the time",
+];
+
+export const TABOO_HARD = [
+  ["Bureaucracy", ["government", "forms", "rules", "office"]], ["Nostalgia", ["past", "memory", "miss", "old"]],
+  ["Inflation", ["prices", "money", "rise", "economy"]], ["Sustainability", ["environment", "future", "green", "resources"]],
+  ["Hypocrisy", ["say", "do", "pretend", "opposite"]], ["Urbanisation", ["city", "move", "countryside", "population"]],
+  ["Biodiversity", ["species", "nature", "animals", "plants"]], ["Censorship", ["ban", "media", "information", "government"]],
+  ["Entrepreneur", ["business", "start", "company", "risk"]], ["Globalisation", ["world", "trade", "countries", "international"]],
+  ["Empathy", ["feel", "others", "understand", "emotion"]], ["Consensus", ["agree", "group", "everyone", "decision"]],
+  ["Renewable", ["energy", "solar", "wind", "again"]], ["Commute", ["travel", "work", "daily", "train"]],
+  ["Stereotype", ["idea", "people", "group", "unfair"]], ["Algorithm", ["computer", "steps", "program", "rules"]],
+  ["Philanthropy", ["charity", "money", "give", "rich"]], ["Drought", ["water", "rain", "dry", "crops"]],
+  ["Curfew", ["night", "home", "time", "rule"]], ["Placebo", ["medicine", "pill", "fake", "effect"]],
+];
+
+export const PARAPHRASE_HARD = [
+  "Although the policy was well intended, it had a number of unforeseen consequences for small businesses.",
+  "The rapid growth of online shopping has forced many traditional retailers to rethink their strategy.",
+  "There is little evidence that longer working hours lead to higher productivity.",
+  "Unless action is taken soon, several species may become extinct within a generation.",
+  "Critics argue that standardised tests measure memory rather than genuine understanding.",
+  "The gap between the richest and poorest members of society has widened considerably.",
+  "It is often claimed that technology isolates people, yet it also connects communities across the world.",
+  "Governments face a difficult choice between economic growth and environmental protection.",
+  "A growing number of employees value flexibility more highly than salary.",
+  "The decline in reading for pleasure among teenagers has worried educators for some time.",
+  "Despite rising awareness, many consumers continue to choose convenience over sustainability.",
+  "Access to clean water remains one of the most pressing challenges in developing regions.",
+  "Learning from mistakes is arguably more valuable than avoiding them altogether.",
+  "The way news is consumed has shifted from print to short videos on social platforms.",
+  "Investing in public health is likely to reduce long-term costs for the state.",
+  "Few people would dispute that early childhood has a lasting impact on later life.",
+];
+
+export const SYNONYM_WORDS_HARD = [
+  "significant", "obvious", "complex", "reduce", "essential", "accurate", "efficient", "ambiguous", "crucial",
+  "advantage", "consequence", "criticise", "decline", "emphasise", "enormous", "evidence", "frequent", "generous",
+  "inevitable", "persuade", "predict", "rare", "reluctant", "sufficient", "temporary", "widespread", "obstacle",
+  "maintain", "contemporary", "tremendous",
+];
