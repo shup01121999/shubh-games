@@ -40,8 +40,11 @@ const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
 };
+// One room, two fixed players. Each opens their own link once; the phone remembers it.
+const ROOM_NAME = "Learning";
+const PEOPLE = { A: { name: "Shubham", icon: "👦" }, B: { name: "Smriti", icon: "👧" } };
 const params = new URLSearchParams(location.hash.slice(1));
-const room = params.get("room") || (params.get("new") ? null : store.get("room"));
+const room = params.get("room") || store.get("room");
 let me = params.get("me") || (room && store.get("me_" + room));
 window.addEventListener("hashchange", () => location.reload());
 
@@ -55,8 +58,16 @@ const now = () => Date.now() + offset;
 const EMPTY = { meta: {}, players: {}, totals: {}, days: {}, history: {}, live: null, shop: {}, redeemed: {}, kudos: {} };
 let state = { ...EMPTY };
 let loaded = false;
-const name = (p) => state.players?.[p]?.name || (p === me ? "You" : "Your partner");
-const named = (p) => !!state.players?.[p]?.name;
+const name = (p) => PEOPLE[p]?.name || "?";
+const icon = (p) => PEOPLE[p]?.icon || "";
+const online = (p) => !!state.players?.[p]?.online;
+const ready = (p) => online(p) && !!state.players?.[p]?.ready;
+const bothReady = () => ready("A") && ready("B");
+// This phone's id: a seat can be open on one phone at a time, so there is never a second Shubham.
+const device = store.get("device") || (() => { const d = newCode().slice(0, 12); store.set("device", d); return d; })();
+let seated = false;   // this phone holds its seat
+let busy = null;      // the seat we wanted is open on another phone
+let seating = false;  // asking the database for the seat
 
 // The pair level (from all points ever scored) and what it does to the games.
 const lvl = (st = state) => S.level(S.xp(st.history));
@@ -95,37 +106,18 @@ function codeFrom(text) {
 
 
 function landing() {
-  const rooms = savedRooms();
-  const create = async () => {
-    const rn = $("#rn").value.trim(), yn = $("#yn").value.trim();
-    if (!rn || !yn) { $("#err1").textContent = "Please fill in both."; return; }
-    const code = newCode();
-    await update(ref(db, `rooms/${code}`), { meta: { name: rn.slice(0, 40), createdAt: serverTimestamp() }, players: { A: { name: yn.slice(0, 20) } } });
-    rememberRoom(code, "A", rn);
-    location.hash = `room=${code}&me=A`;
-  };
   const join = () => {
     const code = codeFrom($("#jl").value);
     if (!code) { $("#err2").textContent = "Paste the whole link you were sent."; return; }
     location.hash = `room=${code}`;
   };
-  $("#app").replaceChildren(h("main", {},
-    header("Play together"),
-    rooms.length ? card(h("div", { class: "kicker" }, "YOUR ROOMS"),
-      rooms.map((r) => h("button", { class: "tile wide", onclick: () => { location.hash = `room=${r.code}&me=${r.me}`; } },
-        h("div", { class: "tt" }, r.name || "Our room"), h("div", { class: "mute" }, "Open")))) : null,
-    card(h("div", { class: "kicker" }, "MAKE A NEW ROOM"),
-      h("p", { class: "mute" }, "Do this once. The room keeps your scores, streak and history for good."),
-      h("label", {}, "Room name"), h("input", { id: "rn", placeholder: "e.g. Shubham & Riya" }),
-      h("label", {}, "Your name"), h("input", { id: "yn", placeholder: "Your name" }),
-      h("div", { id: "err1", class: "err" }),
-      h("button", { class: "primary", onclick: create }, "Create room")),
-    card(h("div", { class: "kicker" }, "JOIN A ROOM"),
-      h("p", { class: "mute" }, "Got a link? Just tap it. Or paste it here."),
-      h("input", { id: "jl", placeholder: "Paste the link" }),
-      h("div", { id: "err2", class: "err" }),
-      h("button", { class: "chip", onclick: join }, "Join")),
-  ));
+  $("#app").replaceChildren(h("main", { class: "center" },
+    h("div", { class: "duo" }, h("span", {}, icon("A")), h("span", { class: "heart" }, "💬"), h("span", {}, icon("B"))),
+    h("h1", {}, "Shubham & Smriti"),
+    h("p", { class: "mute" }, "English games for two. Open the link Shubham sent you, or paste it here."),
+    h("input", { id: "jl", placeholder: "Paste the link" }),
+    h("div", { id: "err2", class: "err" }),
+    h("button", { class: "primary", onclick: join }, "Open")));
 }
 
 async function start() {
@@ -138,14 +130,17 @@ async function start() {
     settleFreezes();
     if (me) {
       const o = other(me);
-      if (first) {}
-      else if (!prev.players?.[o]?.name && named(o)) toast(`${name(o)} joined the room 🎉`);
-      else if (prev.players?.[o] && !prev.players[o].online && state.players?.[o]?.online) toast(`${name(o)} is here now`);
-      if (state.meta?.name) rememberRoom(room, me, state.meta.name);
+      if (!first) {
+        if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is online`);
+        else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
+        if (!(prev.players?.A?.ready && prev.players?.B?.ready && prev.players?.A?.online && prev.players?.B?.online) && bothReady()) toast("Both ready! Pick a game 🎉");
+      }
+      // Someone opened this seat on another phone: this one steps aside.
+      if (seated && state.players?.[me]?.device && state.players[me].device !== device) seated = false;
     }
     render();
   });
-  if (me) takeSeat(me);
+  if (me) takeSeat(me); else render();
   setInterval(tick, 500);
 }
 
@@ -166,12 +161,20 @@ function celebrate(prev) {
   if (lvl() > lvl(prev)) toast(`⭐ Level ${lvl()}! Games get a little harder.`);
 }
 
-function takeSeat(seat) {
-  me = seat;
-  rememberRoom(room, me, state.meta?.name);
-  const mine = R(`players/${me}`);
-  update(mine, { online: true, seen: serverTimestamp() });
-  onDisconnect(mine).update({ online: false, seen: serverTimestamp() });
+/** Takes [seat] on this phone, unless it's open on another phone right now (then [force] moves it here). */
+async function takeSeat(seat, force = false) {
+  me = seat; busy = null; seating = true; render();
+  const mine = R(`players/${seat}`);
+  const res = await runTransaction(mine, (cur) => {
+    if (cur && cur.online && cur.device && cur.device !== device && !force) return; // abort: in use elsewhere
+    return { ...(cur || {}), name: PEOPLE[seat].name, online: true, ready: false, device, seen: Date.now() };
+  });
+  seating = false;
+  if (!res.committed) { busy = seat; seated = false; render(); return; }
+  seated = true;
+  rememberRoom(room, seat, ROOM_NAME);
+  if (!state.meta?.name) update(R("meta"), { name: ROOM_NAME, createdAt: serverTimestamp() });
+  onDisconnect(mine).update({ online: false, ready: false, seen: serverTimestamp() });
   render();
 }
 
@@ -186,9 +189,9 @@ function toast(text) {
 
 async function share() {
   const url = inviteLink();
-  const text = `Join me for English games: ${url}`;
-  if (navigator.share) { try { await navigator.share({ title: state.meta?.name || "Shubh Games", text: "Join me for English games", url }); return; } catch (e) { if (e.name === "AbortError") return; } }
-  try { await navigator.clipboard.writeText(text); toast("Link copied. Paste it in Botim."); } catch { prompt("Copy this link:", url); }
+  const text = `${icon(other(me))} ${name(other(me))}, this is your link for our English games: ${url}`;
+  if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text: `${name(other(me))}, this is your link for our English games`, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  try { await navigator.clipboard.writeText(text); toast("Link copied. Paste it in a message."); } catch { prompt("Copy this link:", url); }
 }
 
 // ── Actions on the shared game (transactions, so both phones agree) ──────
@@ -224,7 +227,8 @@ async function saveGame() {
 function tick() {
   const l = state.live;
   const g = l && GAMES[l.game];
-  if (l && l.phase === "play" && l.deadline && now() > l.deadline && g?.timeout) {
+  // Timers stop while one of you is offline.
+  if (l && l.phase === "play" && l.deadline && now() > l.deadline && g?.timeout && online("A") && online("B")) {
     const id = l.deadline;
     act((x) => (x.deadline === id ? g.timeout(x) : undefined));
   }
@@ -483,10 +487,12 @@ function paint(node) {
 
 function render() {
   if (!loaded) return paint(h("main", { class: "center" }, h("p", { class: "mute" }, "Opening your room…")));
+  if (seating) return paint(h("main", { class: "center" }, h("p", { class: "mute" }, "Joining…")));
+  if (busy) return paint(busyScreen());
   if (!me) return paint(seatScreen());
-  if (!named(me) || !state.meta?.name) return paint(setupScreen());
+  if (!seated) return paint(movedScreen());
   const l = state.live;
-  if (l && view !== "history" && view !== "rewards") return paint(gameScreen(l));
+  if (l && view !== "history" && view !== "rewards") return paint(online(other(me)) ? gameScreen(l) : waitScreen(l));
   if (view === "history") return paint(historyScreen());
   if (view === "rewards") return paint(rewardsScreen());
   paint(homeScreen());
@@ -501,39 +507,40 @@ function header(title, back) {
 
 // Who is opening this room on this phone? Only asked when the link doesn't say.
 function seatScreen() {
-  const free = ["A", "B"].find((k) => !named(k));
-  if (free) { queueMicrotask(() => takeSeat(free)); return h("main", { class: "center" }, h("p", { class: "mute" }, "Joining…")); }
-  return h("main", {}, header("Who are you?"),
-    h("p", { class: "mute" }, "This room already has two players. Tap your name."),
-    ["A", "B"].map((k) => h("button", { class: "tile wide", onclick: () => takeSeat(k) }, h("div", { class: "tt" }, state.players[k].name))));
+  return h("main", { class: "center" }, h("h1", {}, "Who are you?"),
+    h("div", { class: "pick" }, ["A", "B"].map((k) => h("button", { class: "who", disabled: online(k), onclick: () => takeSeat(k) },
+      h("div", { class: "face" }, icon(k)), h("div", { class: "tt" }, name(k)), h("div", { class: "mute" }, online(k) ? "Open on another phone" : "That's me")))));
 }
 
-// First time on this phone: name the room (if nobody has) and yourself.
-function setupScreen() {
-  const needRoom = !state.meta?.name, needMe = !named(me);
-  const host = named(other(me)) ? state.players[other(me)].name : null;
-  const save = () => {
-    const rn = needRoom ? $("#rn").value.trim() : state.meta.name;
-    const yn = needMe ? $("#yn").value.trim() : state.players[me].name;
-    if (!rn || !yn) { $("#err").textContent = "Please fill in " + (needRoom && needMe ? "both." : "the name."); return; }
-    const u = {};
-    if (needRoom) { u["meta/name"] = rn.slice(0, 40); u["meta/createdAt"] = serverTimestamp(); }
-    u[`players/${me}/name`] = yn.slice(0, 20);
-    update(R(), u);
-  };
-  return h("main", {}, header(host ? `${host} invited you` : "Set up your room"),
-    card(
-      host ? h("p", {}, `Welcome! You're joining ${state.meta?.name ? "“" + state.meta.name + "”" : host + "'s room"}. Your games, scores and streak are shared live with ${host}.`) : null,
-      needRoom ? [h("label", {}, "Room name"), h("input", { id: "rn", placeholder: "e.g. Shubham & Riya" })] : null,
-      needMe ? [h("label", {}, "Your name"), h("input", { id: "yn", placeholder: "Your name", autocomplete: "given-name" })] : null,
-      h("div", { id: "err", class: "err" }),
-      h("button", { class: "primary", onclick: save }, host ? "Join" : "Save")));
+function busyScreen() {
+  return h("main", { class: "center" }, h("div", { class: "face" }, icon(busy)),
+    h("h1", {}, `${name(busy)} is already open on another phone`),
+    h("p", { class: "mute" }, `Only one phone can be ${name(busy)} at a time. If that other phone is yours, close the game there, or move it here.`),
+    h("button", { class: "primary", onclick: () => takeSeat(busy, true) }, "Use this phone"),
+    h("button", { class: "chip", onclick: () => location.reload() }, "Try again"));
+}
+
+function movedScreen() {
+  return h("main", { class: "center" }, h("div", { class: "face" }, icon(me)),
+    h("h1", {}, "Opened on another phone"),
+    h("p", { class: "mute" }, `${name(me)} is now playing on another phone or tab.`),
+    h("button", { class: "primary", onclick: () => takeSeat(me, true) }, "Use this phone instead"));
+}
+
+/** A game is on but the other player dropped out: wait for them (timers are paused). */
+function waitScreen(l) {
+  const o = other(me);
+  return h("main", { class: "center" }, header(GAMES[l.game]?.title || "Game"),
+    h("div", { class: "face pulse" }, icon(o)),
+    h("h1", {}, `Waiting for ${name(o)}…`),
+    h("p", { class: "mute" }, `${name(o)} went offline. The game is paused and carries on when ${o === "B" ? "she" : "he"} is back.`),
+    h("button", { class: "chip", onclick: share }, `Send ${name(o)} the link`));
 }
 
 function scoreboard() {
   const t = state.totals || {};
   const p = (k) => h("div", { class: "player" + (k === me ? " me" : "") },
-    h("div", { class: "dot " + (state.players?.[k]?.online ? "on" : "") }), h("div", { class: "pname" }, named(k) ? state.players[k].name : "Waiting…"), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
+    h("div", { class: "dot " + (online(k) ? "on" : "") }), h("div", { class: "pname" }, `${icon(k)} ${name(k)}`), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
   const st = streakNow();
   return h("div", { class: "board" }, p("A"),
     h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute" }, "day streak"),
@@ -570,27 +577,35 @@ function ago(ts) {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 }
 
-function homeScreen() {
+/** The waiting area: both of you online, both tap Ready, then the games open. */
+function lobby() {
   const o = other(me);
-  const partnerIn = named(o);
-  const online = state.players?.[o]?.online;
+  const seat = (k) => h("div", { class: "seat" + (online(k) ? " on" : "") + (ready(k) ? " ready" : "") + (k === me ? " me" : "") },
+    h("div", { class: "face" + (online(k) && !ready(k) ? " pulse" : "") }, icon(k)),
+    h("div", { class: "tt" }, k === me ? `${name(k)} (you)` : name(k)),
+    h("div", { class: "mute" }, ready(k) ? "Ready ✓" : online(k) ? "Online" : `Offline · ${ago(state.players?.[k]?.seen)}`));
+  let action;
+  if (!online(o)) action = [h("p", { class: "mute" }, `Waiting for ${name(o)} to come online… Games start when you're both here.`),
+    h("button", { class: "chip", onclick: share }, `Send ${name(o)} the link`)];
+  else if (!ready(me)) action = h("button", { class: "primary big-btn", onclick: () => update(R(`players/${me}`), { ready: true }) }, "I'm ready ✋");
+  else if (!ready(o)) action = [h("p", { class: "mute" }, `You're ready. Waiting for ${name(o)} to tap Ready…`),
+    h("button", { class: "chip", onclick: () => update(R(`players/${me}`), { ready: false }) }, "Not ready yet")];
+  else action = h("p", { class: "go" }, "You're both ready. Pick a game! 🎉");
+  return card(h("div", { class: "kicker" }, "WAITING AREA"),
+    h("div", { class: "lobby" }, seat("A"), h("div", { class: "vs" }, "&"), seat("B")), action);
+}
+
+function homeScreen() {
+  const go = bothReady();
   const week = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
-  const status = !partnerIn
-    ? card(h("div", { class: "kicker" }, "STEP 2 · INVITE YOUR PARTNER"),
-        h("p", {}, "Send the invite link. When they open it and type their name, they appear here and the games unlock."),
-        h("button", { class: "primary", onclick: share }, "Send invite link"),
-        h("p", { class: "mute" }, "Waiting for your partner to join…"))
-    : h("div", { class: "status" + (online ? " on" : "") }, online ? `${name(o)} is here now. Pick a game — it opens on both phones.` : `${name(o)} is not on the page (last here ${ago(state.players?.[o]?.seen)}). Start a game and it'll be waiting for them.`);
-  return h("main", {}, header("Play together"), status, scoreboard(), partnerIn ? nudge() : null, partnerIn ? levelBar() : null,
+  return h("main", {}, header("Play together"), lobby(), scoreboard(), nudge(), levelBar(),
     h("div", { class: "week" }, week.map((d) => { const k = d.toLocaleDateString("en-CA"); return h("div", { class: "day" + (state.days?.[k] ? " done" : streakNow().used[k] ? " frozen" : "") }, h("div", { class: "mute" }, d.toLocaleDateString("en", { weekday: "narrow" })), h("div", {}, d.getDate())); })),
-    h("div", { class: "kicker" }, "GAMES"),
-    h("div", { class: "grid" + (partnerIn ? "" : " locked") }, Object.entries(GAMES).map(([id, g]) => h("button", { class: "tile", disabled: !partnerIn, onclick: () => newGame(id) }, h("div", { class: "tt" }, g.title), h("div", { class: "mute" }, `~${g.minutes} min`)))),
+    h("div", { class: "kicker" }, go ? "GAMES" : "GAMES · OPEN WHEN YOU'RE BOTH READY"),
+    h("div", { class: "grid" + (go ? "" : " locked") }, Object.entries(GAMES).map(([id, g]) => h("button", { class: "tile", disabled: !go, onclick: () => newGame(id) }, h("div", { class: "tt" }, g.title), h("div", { class: "mute" }, `~${g.minutes} min`)))),
     h("div", { class: "row" },
       h("button", { class: "chip", onclick: () => { view = "history"; render(); } }, "History"),
       h("button", { class: "chip", onclick: () => { view = "rewards"; render(); } }, "Rewards"),
-      partnerIn ? h("button", { class: "chip", onclick: share }, "Invite link") : null,
-      h("button", { class: "chip", onclick: () => { const v = prompt("Your name", state.players[me].name); if (v && v.trim()) update(R(`players/${me}`), { name: v.trim().slice(0, 20) }); } }, "My name"),
-      h("button", { class: "chip", onclick: () => { location.hash = "new=1"; } }, "Other rooms")),
+      h("button", { class: "chip", onclick: share }, `${name(other(me))}'s link`)),
   );
 }
 

@@ -71,3 +71,20 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .level .bar div { height: 100%; background: var(--acc); }
 .small { font-size: 13px; }
 .day.frozen { border-color: var(--acc); color: var(--acc); background: repeating-linear-gradient(45deg, transparent 0 4px, var(--fill) 4px 8px); }
+
+/* Shubham & Smriti: faces, the waiting area and who-are-you */
+.face { font-size: 44px; line-height: 1; }
+.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(1.12); } }
+.duo { font-size: 52px; display: flex; justify-content: center; gap: 10px; align-items: center; }
+.duo .heart { font-size: 28px; }
+.pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.who { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 22px 10px; }
+.lobby { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; }
+.seat { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 6px; border: 1px dashed var(--line); opacity: .55; transition: .3s; }
+.seat.on { opacity: 1; border-style: solid; }
+.seat.ready { border-color: var(--good); background: var(--fill); }
+.seat.me .tt { color: var(--acc); }
+.vs { font: 600 24px "Barlow Condensed", sans-serif; color: var(--mute); }
+.go { font: 600 20px "Barlow Condensed", sans-serif; color: var(--good); text-align: center; margin: 4px 0; }
+.big-btn { font-size: 20px; padding: 16px; }

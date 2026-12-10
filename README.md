@@ -3,7 +3,9 @@
 Two-player English games for Shubham and a friend, played on a call: Word Chain, Just a Minute, Taboo,
 Paraphrase Relay, Would You Rather, Story Chain, Alphabet Conversation, Interview Hot Seat and Synonym Tennis.
 
-Open the link from the Shubh Bol app (it contains your private room code). Both phones see the same game,
+One fixed room, "Learning", for two fixed players: Shubham (seat A) and Smriti (seat B). Each opens their own link
+(`#room=<code>&me=A` or `&me=B`) once and the phone remembers it. A seat can be open on one phone at a time.
+Games open in the waiting area only when both are online and both tap Ready; a game pauses if one drops out. Both phones see the same game,
 scoreboard, shared streak, history and rewards, live. Data lives in Firebase Realtime Database under the room code.
 
 ## Streak, freezes and level
