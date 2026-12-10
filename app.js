@@ -42,7 +42,7 @@ const store = {
 };
 // One room, two fixed players. Each opens their own link once; the phone remembers it.
 const ROOM_NAME = "Learning";
-const PEOPLE = { A: { name: "Shubham", icon: "👦" }, B: { name: "Smriti", icon: "👧" } };
+const PEOPLE = { A: { name: "Shubham", full: "Shubham", icon: "👦" }, B: { name: "Smruthi", full: "Smruthi", icon: "👧" } };
 const params = new URLSearchParams(location.hash.slice(1));
 const room = params.get("room") || store.get("room");
 let me = params.get("me") || (room && store.get("me_" + room));
@@ -112,8 +112,8 @@ function landing() {
     location.hash = `room=${code}`;
   };
   $("#app").replaceChildren(h("main", { class: "center" },
-    h("div", { class: "duo" }, h("span", {}, icon("A")), h("span", { class: "heart" }, "💬"), h("span", {}, icon("B"))),
-    h("h1", {}, "Shubham & Smriti"),
+    h("div", { class: "duo" }, h("span", {}, icon("A")), h("span", { class: "heart beat" }, "💕"), h("span", {}, icon("B"))),
+    h("h1", {}, `${PEOPLE.A.full} & ${PEOPLE.B.full}`),
     h("p", { class: "mute" }, "English games for two. Open the link Shubham sent you, or paste it here."),
     h("input", { id: "jl", placeholder: "Paste the link" }),
     h("div", { id: "err2", class: "err" }),
@@ -131,9 +131,9 @@ async function start() {
     if (me) {
       const o = other(me);
       if (!first) {
-        if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is online`);
+        if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is online 💖`);
         else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
-        if (!(prev.players?.A?.ready && prev.players?.B?.ready && prev.players?.A?.online && prev.players?.B?.online) && bothReady()) toast("Both ready! Pick a game 🎉");
+        if (!(prev.players?.A?.ready && prev.players?.B?.ready && prev.players?.A?.online && prev.players?.B?.online) && bothReady()) toast("Both ready! May the best one win 🏆💕");
       }
       // Someone opened this seat on another phone: this one steps aside.
       if (seated && state.players?.[me]?.device && state.players[me].device !== device) seated = false;
@@ -189,8 +189,8 @@ function toast(text) {
 
 async function share() {
   const url = inviteLink();
-  const text = `${icon(other(me))} ${name(other(me))}, this is your link for our English games: ${url}`;
-  if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text: `${name(other(me))}, this is your link for our English games`, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  const text = `${name(other(me))} 💕 this is your link for our English games: ${url}`;
+  if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text: `${name(other(me))} 💕 this is your link for our English games`, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
   try { await navigator.clipboard.writeText(text); toast("Link copied. Paste it in a message."); } catch { prompt("Copy this link:", url); }
 }
 
@@ -501,7 +501,7 @@ function render() {
 function header(title, back) {
   return h("header", {},
     back ? h("button", { class: "icon", onclick: back }, "←") : null,
-    h("div", {}, h("div", { class: "kicker" }, (state.meta?.name || "SHUBH GAMES").toUpperCase()), h("h1", {}, title)),
+    h("div", {}, h("div", { class: "kicker" }, (state.meta?.name || "SHUBH GAMES").toUpperCase() + " 💕"), h("h1", {}, title)),
   );
 }
 
@@ -540,7 +540,7 @@ function waitScreen(l) {
 function scoreboard() {
   const t = state.totals || {};
   const p = (k) => h("div", { class: "player" + (k === me ? " me" : "") },
-    h("div", { class: "dot " + (online(k) ? "on" : "") }), h("div", { class: "pname" }, `${icon(k)} ${name(k)}`), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
+    h("div", { class: "dot " + (online(k) ? "on" : "") }), h("div", { class: "pname" }, `${icon(k)} ${name(k)}${(t[k] || 0) > (t[other(k)] || 0) ? " 👑" : ""}`), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
   const st = streakNow();
   return h("div", { class: "board" }, p("A"),
     h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute" }, "day streak"),
@@ -585,14 +585,14 @@ function lobby() {
     h("div", { class: "tt" }, k === me ? `${name(k)} (you)` : name(k)),
     h("div", { class: "mute" }, ready(k) ? "Ready ✓" : online(k) ? "Online" : `Offline · ${ago(state.players?.[k]?.seen)}`));
   let action;
-  if (!online(o)) action = [h("p", { class: "mute" }, `Waiting for ${name(o)} to come online… Games start when you're both here.`),
+  if (!online(o)) action = [h("p", { class: "mute" }, `Waiting for ${name(o)} to come online… 💭 Games start when you're both here.`),
     h("button", { class: "chip", onclick: share }, `Send ${name(o)} the link`)];
   else if (!ready(me)) action = h("button", { class: "primary big-btn", onclick: () => update(R(`players/${me}`), { ready: true }) }, "I'm ready ✋");
   else if (!ready(o)) action = [h("p", { class: "mute" }, `You're ready. Waiting for ${name(o)} to tap Ready…`),
     h("button", { class: "chip", onclick: () => update(R(`players/${me}`), { ready: false }) }, "Not ready yet")];
-  else action = h("p", { class: "go" }, "You're both ready. Pick a game! 🎉");
+  else action = h("p", { class: "go" }, "You're both ready. Pick a game and may the best one win! 🏆");
   return card(h("div", { class: "kicker" }, "WAITING AREA"),
-    h("div", { class: "lobby" }, seat("A"), h("div", { class: "vs" }, "&"), seat("B")), action);
+    h("div", { class: "lobby" }, seat("A"), h("div", { class: "vs" + (online("A") && online("B") ? " beat" : "") }, online("A") && online("B") ? "💞" : "🤍"), seat("B")), action);
 }
 
 function homeScreen() {
@@ -618,8 +618,11 @@ function gameScreen(l) {
     h("p", { class: "mute" }, `${name(l.turn)} goes first.`), h("button", { class: "primary", onclick: () => act((x) => { x.phase = "play"; if (GAMES[x.game].timeout && ["chain", "synonyms"].includes(x.game)) x.deadline = now() + (x.game === "chain" ? T().chainSecs : T().synonymSecs) * 1000; return x; }) }, "Start"), quit);
   if (l.phase === "end") {
     if (!l.saved) finishGame();
-    const w = (l.scores.A || 0) === (l.scores.B || 0) ? "A draw!" : `${name((l.scores.A || 0) > (l.scores.B || 0) ? "A" : "B")} wins!`;
-    return h("main", {}, header(g.title), card(big(w), sc), h("button", { class: "primary", onclick: async () => { await finishGame(); await set(R("live"), null); } }, "Back to games"));
+    const a = l.scores.A || 0, b = l.scores.B || 0;
+    const win = a > b ? "A" : "B";
+    const w = a === b ? "A draw! Perfect match 💞" : `${icon(win)} ${name(win)} wins! 🏆`;
+    const tease = a === b ? "" : win === me ? `Be nice to ${name(other(me))}… or not 😉` : `Rematch? Show ${name(win)} 💪`;
+    return h("main", {}, header(g.title), card(big(w), tease ? h("p", { class: "mute" }, tease) : null, sc), h("button", { class: "primary", onclick: async () => { await finishGame(); await set(R("live"), null); } }, "Back to games"));
   }
   return h("main", {}, header(g.title), sc, ...[g.view(l, mine)].flat(2).filter(Boolean),
     h("details", {}, h("summary", {}, "Rules & log"), h("ul", {}, g.rules.map((r) => h("li", {}, r))), h("p", { class: "mute" }, g.scoring), h("div", { class: "log" }, (l.log || []).slice().reverse().map((x) => h("div", {}, x)))), quit);
@@ -640,13 +643,13 @@ function rewardsScreen() {
   const redeemed = Object.values(state.redeemed || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 10);
   const givenToday = Object.values(state.kudos || {}).filter((k) => k.from === me && k.day === today()).length;
   return h("main", {}, header("Rewards", () => { view = "home"; render(); }), scoreboard(),
-    card(h("div", { class: "kicker" }, `GIVE ${name(other(me)).toUpperCase()} A STAR (+2 POINTS) · ${3 - givenToday} LEFT TODAY`),
-      h("div", { class: "row" }, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase" }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
+    card(h("div", { class: "kicker" }, `SEND ${name(other(me)).toUpperCase()} A ❤️ (+2 POINTS) · ${3 - givenToday} LEFT TODAY`),
+      h("div", { class: "row" }, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase 😘" }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
         const note = $("#kd").value.trim().slice(0, 80); if (!note) return;
         await push(R("kudos"), { from: me, to: other(me), note, at: serverTimestamp(), day: today() });
         await runTransaction(R(`totals/${other(me)}`), (v) => (v || 0) + 2);
-      } }, "Give ⭐")),
-      kudos.map((k) => h("div", { class: "mute" }, `⭐ ${name(k.from)} → ${name(k.to)}: ${k.note}`))),
+      } }, "Send ❤️")),
+      kudos.map((k) => h("div", { class: "mute" }, `❤️ ${name(k.from)} → ${name(k.to)}: ${k.note}`))),
     card(h("div", { class: "kicker" }, "REWARD SHOP · SPEND YOUR POINTS"),
       shop.length ? shop.map(([id, s]) => h("div", { class: "row spread" }, h("span", {}, `${s.name}`), h("button", { class: "chip", disabled: (t[me] || 0) < s.price, onclick: async () => {
         if (!confirm(`Redeem "${s.name}" for ${s.price} points?`)) return;

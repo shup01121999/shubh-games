@@ -88,3 +88,6 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .vs { font: 600 24px "Barlow Condensed", sans-serif; color: var(--mute); }
 .go { font: 600 20px "Barlow Condensed", sans-serif; color: var(--good); text-align: center; margin: 4px 0; }
 .big-btn { font-size: 20px; padding: 16px; }
+.beat { display: inline-block; animation: beat 1.2s ease-in-out infinite; }
+@keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.25); } 30% { transform: scale(1); } 45% { transform: scale(1.15); } }
+.vs { font-size: 30px; }
