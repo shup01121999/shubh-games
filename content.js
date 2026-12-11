@@ -198,3 +198,60 @@ export const SYNONYM_WORDS_HARD = [
   "inevitable", "persuade", "predict", "rare", "reluctant", "sufficient", "temporary", "widespread", "obstacle",
   "maintain", "contemporary", "tremendous",
 ];
+
+// ── TOEFL-style tasks (the 2026 TOEFL iBT speaking section) ──────────────────
+
+// Listen and Repeat: short sentences first, longer ones later (TOEFL gives 8-12 seconds to repeat each).
+export const REPEAT = [
+  // short
+  "The library closes at nine tonight.", "Please sign your name at the bottom.", "The bus was late again this morning.",
+  "Could you send me the notes later?", "Our flight leaves early on Friday.", "I left my umbrella at the café.",
+  "The new menu starts next week.", "She works three days from home.", "We need more chairs for the meeting.",
+  "Turn left after the second traffic light.", "My phone battery is almost dead.", "The lecture was moved to room twelve.",
+  // medium
+  "If you finish early, you can leave the exam hall quietly.", "The museum offers free entry to students on Wednesdays.",
+  "I would rather take the train than drive in heavy traffic.", "Most of the questions were easier than we expected.",
+  "Remember to bring your passport and a printed copy of the booking.", "The professor asked us to read two chapters before Monday.",
+  "Although it was raining, the match continued until the end.", "We should book the tickets before the prices go up.",
+  "The results will be published on the website next Thursday.", "He hasn't decided whether to study abroad or stay at home.",
+  // long
+  "Students who want to change their course must speak to an adviser before the end of the second week.",
+  "The research suggests that people who sleep well tend to remember new vocabulary more easily.",
+  "Because the main road was closed for repairs, everyone arrived at the conference about half an hour late.",
+  "If the weather improves over the weekend, we are planning to hike to the lake and camp for one night.",
+  "The city council has announced that public transport will be free for anyone under eighteen from next year.",
+  "Despite the long queue outside the bakery, the staff managed to serve every customer within twenty minutes.",
+];
+
+// Take an Interview: 45 seconds per answer, no preparation time.
+export const INTERVIEW = [
+  "Tell me about a class or course that you found especially useful.", "How do you usually prepare for an important exam?",
+  "Would you prefer to live on campus or off campus? Why?", "Describe a time you had to work in a group. How did it go?",
+  "What is one change that would make your city a better place for students?", "Do you think online classes are as good as classes in person?",
+  "Tell me about a recent piece of news that interested you.", "How do you decide which books or articles to read?",
+  "What advice would you give to someone starting university?", "Should universities require students to take a sports class?",
+  "Tell me about a time you changed your mind about something important.", "How do you manage your time when you are very busy?",
+  "Which technology has changed the way you study the most?", "Would you rather have one long holiday or several short ones?",
+  "What makes a good teacher, in your opinion?", "Is it better to have a part-time job while studying? Why or why not?",
+  "Describe a skill you would like to learn in the next year.", "How do people in your country usually celebrate success?",
+  "Should museums be free for everyone? Explain your view.", "Tell me about a place where you like to study and why.",
+  "Do you think young people today read less than before?", "What is the most useful thing you learned outside school?",
+  "Would you choose a job you love with a low salary, or the opposite?", "How can cities encourage people to use bicycles more?",
+];
+
+// IELTS Part 3: abstract discussion questions, answered by both players in Opinion Duel.
+export const PART3 = [
+  "Why do some people prefer to live in big cities, while others choose the countryside?",
+  "Do you think technology has made people more or less sociable?", "Should governments spend more on public transport or on roads?",
+  "How has the way people shop changed in the last twenty years?", "Is it more important to be good at teamwork or to work well alone?",
+  "Why do you think some traditions disappear while others survive?", "Should children learn practical skills at school, like cooking and managing money?",
+  "Do celebrities have a responsibility to be good role models?", "What are the advantages and disadvantages of working from home?",
+  "Will robots replace teachers one day? Why or why not?", "Why do people in many countries have fewer children than before?",
+  "Is tourism good or bad for local communities?", "Should university education be free for everyone?",
+  "How can individuals help to reduce climate change?", "Why do some people find it hard to save money?",
+  "Is it better to learn from mistakes or from other people's advice?", "Do you think advertising influences children too much?",
+  "How important is it to learn the history of your own country?", "Should people be allowed to work past the age of seventy?",
+  "Why do some people enjoy dangerous sports?", "Is it the responsibility of parents or schools to teach good manners?",
+  "What makes a city a good place to live?", "Do you think social media helps or harms democracy?",
+  "How will the way we travel change in the next fifty years?",
+];

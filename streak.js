@@ -88,9 +88,9 @@ export function status(fz, days, today) {
 export const xpFor = (level) => 50 * level * (level - 1);
 export const MAX_LEVEL = 10;
 
-/** XP = all points ever scored in games (spending points in the shop doesn't lower it). */
+/** XP = all points ever scored in games, doubled on the day's quest game (spending coins in the shop doesn't lower it). */
 export function xp(history) {
-  return Object.values(history || {}).reduce((n, g) => n + Math.max(0, g?.scores?.A || 0) + Math.max(0, g?.scores?.B || 0), 0);
+  return Object.values(history || {}).reduce((n, g) => n + (Math.max(0, g?.scores?.A || 0) + Math.max(0, g?.scores?.B || 0)) * (g?.mult || 1), 0);
 }
 
 export function level(xpTotal) {

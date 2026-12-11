@@ -72,7 +72,7 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .small { font-size: 13px; }
 .day.frozen { border-color: var(--acc); color: var(--acc); background: repeating-linear-gradient(45deg, transparent 0 4px, var(--fill) 4px 8px); }
 
-/* Shubham & Smriti: faces, the waiting area and who-are-you */
+/* Faces, the waiting area and seats */
 .face { font-size: 44px; line-height: 1; }
 .pulse { animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 50% { transform: scale(1.12); } }
@@ -91,3 +91,32 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .beat { display: inline-block; animation: beat 1.2s ease-in-out infinite; }
 @keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.25); } 30% { transform: scale(1); } 45% { transform: scale(1.15); } }
 .vs { font-size: 30px; }
+
+/* Rooms, ready screen, bands, quests and badges */
+.check { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 12px; }
+.check span { font: 400 13px Barlow, sans-serif; color: var(--mute); letter-spacing: 0; }
+.check.on { background: var(--fill); border-color: var(--acc); color: var(--acc); }
+.check.on::after { content: " ✓"; }
+.checks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.avatars { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.av { font-size: 24px; padding: 6px 8px; }
+.av.on { background: var(--fill); border-color: var(--acc); }
+.bandtag { display: inline-block; font: 600 13px "Barlow Condensed", sans-serif; color: var(--acc); border: 1px solid var(--acc); padding: 2px 6px; margin: 4px auto; }
+.bar { height: 6px; background: var(--line); }
+.bar div { height: 100%; background: var(--acc); }
+.bar.thin { height: 3px; margin: 4px 0; }
+.face.sm { font-size: 30px; }
+.quest { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border: 1px solid var(--acc); }
+.quest .qi { font-size: 24px; }
+.quest-tile { border-color: var(--acc); }
+.quest-tag { font: 600 13px "Barlow Condensed", sans-serif; color: var(--acc); }
+.rdys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rdy { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 6px; border: 1px dashed var(--line); color: var(--mute); }
+.rdy.on { border: 1px solid var(--good); color: var(--good); background: var(--fill); }
+.count { font: 600 120px/1 "Barlow Condensed", sans-serif; color: var(--acc); animation: pulse 1s ease-in-out infinite; }
+.badges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.badge { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; padding: 8px 4px; border: 1px dashed var(--line); font-size: 13px; opacity: .5; }
+.badge.got { opacity: 1; border: 1px solid var(--acc); }
+.badge .bi { font-size: 22px; }
+code.link { display: block; word-break: break-all; font-size: 13px; padding: 8px; background: var(--fill); }
+.cue { white-space: pre-line; font-size: 17px; margin: 0; }

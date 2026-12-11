@@ -1,10 +1,18 @@
-// Shubh Games: two players, one shared room, live on both phones.
+// Shubh Games: English speaking games for two (IELTS and TOEFL practice), live on both phones.
+//
+// Rooms are permanent and locked with a password. The room's data lives at rooms/<key>, where the key is
+// derived from the room id and the password (PBKDF2), so the guest link alone opens nothing.
+//   Host link  (owner, e.g. a button in your own app):  #r=<roomId>&h=<hostKey>&pw=<password>
+//   Guest link (send this; say the password separately): #r=<roomId>
+// Seat A is the host, seat B the guest. A room holds two players ("duo"); a phone can hold only one seat,
+// and the guest seat, once taken, belongs to that phone until the host frees it.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import {
-  getDatabase, ref, onValue, set, update, push, runTransaction, serverTimestamp, onDisconnect,
+  getDatabase, ref, onValue, get, set, update, push, runTransaction, serverTimestamp, onDisconnect,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js";
 import * as C from "./content.js";
 import * as S from "./streak.js";
+import * as P from "./progress.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyA3ZDbYQ7t4VWHSq51FejDMAYDGXKUIkv8",
@@ -25,123 +33,167 @@ function h(tag, attrs = {}, ...kids) {
     else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids.flat()) if (k != null && k !== false) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat(3)) if (k != null && k !== false) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return e;
 }
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const shuffle = (a) => a.map((x) => [Math.random(), x]).sort((p, q) => p[0] - q[0]).map((x) => x[1]);
 const today = () => new Date().toLocaleDateString("en-CA");
 const other = (p) => (p === "A" ? "B" : "A");
+const SEATS = ["A", "B"]; // a duo room; group rooms (more seats) are planned, not built yet
+const AVATARS = ["👦", "👧", "🦊", "🐼", "🦁", "🐯", "🐨", "🐸", "🦉", "🐧"];
 
-// ── Room and player ───────────────────────────────────────────────────────
-// A room is made once and remembered on each phone. The link carries the room code and,
-// for the invite, the seat (A = whoever made the room, B = the person invited).
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  del: (k) => { try { localStorage.removeItem(k); } catch {} },
+  json: (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } },
 };
-// One room, two fixed players. Each opens their own link once; the phone remembers it.
-const ROOM_NAME = "Learning";
-const PEOPLE = { A: { name: "Shubham", full: "Shubham", icon: "👦" }, B: { name: "Smruthi", full: "Smruthi", icon: "👧" } };
+
+function newCode(n = 24) {
+  const abc = "abcdefghijkmnpqrstuvwxyz23456789";
+  return [...crypto.getRandomValues(new Uint8Array(n))].map((b) => abc[b % 32]).join("");
+}
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const sha256 = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+/** The database key for a room: slow to work out, so a password can't be tried millions of times. */
+async function roomKey(roomId, password) {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode("shubh-games|" + roomId), iterations: 150000, hash: "SHA-256" }, base, 256);
+  return hex(bits);
+}
+
+// ── Where we are ──────────────────────────────────────────────────────────
 const params = new URLSearchParams(location.hash.slice(1));
-const room = params.get("room") || store.get("room");
-let me = params.get("me") || (room && store.get("me_" + room));
 window.addEventListener("hashchange", () => location.reload());
+const site = location.origin + location.pathname;
+const roomId = params.get("r");
+const saved = (roomId && store.json("sg2:" + roomId)) || {};
+let password = params.get("pw") || saved.pw || null;
+const hostKey = params.get("h") || saved.hk || null;
+const guestLink = () => `${site}#r=${roomId}`;
+const hostLink = () => `${site}#r=${roomId}&h=${hostKey}&pw=${encodeURIComponent(password)}`;
+// This phone's id. One phone holds one seat, so nobody ends up playing against themselves.
+const device = store.get("device") || (() => { const d = newCode(12); store.set("device", d); return d; })();
 
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
-const R = (p = "") => ref(db, `rooms/${room}${p ? "/" + p : ""}`);
+let key = null;
+const R = (p = "") => ref(db, `rooms/${key}${p ? "/" + p : ""}`);
 let offset = 0;
 onValue(ref(db, ".info/serverTimeOffset"), (s) => (offset = s.val() || 0));
 const now = () => Date.now() + offset;
 
-const EMPTY = { meta: {}, players: {}, totals: {}, days: {}, history: {}, live: null, shop: {}, redeemed: {}, kudos: {} };
+const EMPTY = { meta: {}, players: {}, totals: {}, spent: {}, days: {}, history: {}, live: null, shop: {}, redeemed: {}, kudos: {} };
 let state = { ...EMPTY };
 let loaded = false;
-const name = (p) => PEOPLE[p]?.name || "?";
-const icon = (p) => PEOPLE[p]?.icon || "";
-const online = (p) => !!state.players?.[p]?.online;
-const ready = (p) => online(p) && !!state.players?.[p]?.ready;
-const bothReady = () => ready("A") && ready("B");
-// This phone's id: a seat can be open on one phone at a time, so there is never a second Shubham.
-const device = store.get("device") || (() => { const d = newCode().slice(0, 12); store.set("device", d); return d; })();
+let me = null;        // "A" (host) or "B" (guest)
 let seated = false;   // this phone holds its seat
-let busy = null;      // the seat we wanted is open on another phone
-let seating = false;  // asking the database for the seat
+let blocked = null;   // why we don't hold the seat: { kind: "name" | "full" | "busy" | "same" | "moved" }
+let ui = {};          // local, unsaved ticks (scoring a turn) that must survive redraws
 
-// The pair level (from all points ever scored) and what it does to the games.
+const name = (p) => state.players?.[p]?.name || (p === "A" ? "Host" : "Guest");
+const icon = (p) => state.players?.[p]?.icon || (p === "A" ? "👦" : "👧");
+const online = (p) => !!state.players?.[p]?.online;
+const bothHere = () => SEATS.every(online);
+const isHost = () => me === "A";
+
+// The pair stage (from all points ever scored) and what it does to the games.
 const lvl = (st = state) => S.level(S.xp(st.history));
 const T = () => S.tuning(lvl());
-/** Prompts for the pair's level: everyday ones first, harder ones mixed in from level 4, mostly hard from level 7. */
 function pool(easy, hard) {
   const k = T().hard;
   return k === 0 ? easy : k === 1 ? [...easy, ...hard] : [...hard, ...hard, ...easy.slice(0, Math.ceil(easy.length / 4))];
 }
 const pickP = (easy, hard) => pick(pool(easy, hard));
-/** Streak, freezes and nudges for this room today. */
 const streakNow = (st = state) => S.status(st.freezes, st.days, today());
-const site = location.origin + location.pathname;
-const inviteLink = () => `${site}#room=${room}&me=${other(me)}`;
-const myLink = () => `${site}#room=${room}&me=${me}`;
+const quest = () => P.questFor(today(), Object.keys(GAMES));
+const coins = (p) => Math.max(0, (state.totals?.[p] || 0) - (state.spent?.[p] || 0));
 
-function savedRooms() { try { return JSON.parse(store.get("rooms") || "[]"); } catch { return []; } }
-function rememberRoom(code, seat, roomName) {
-  const list = savedRooms().filter((r) => r.code !== code);
-  store.set("rooms", JSON.stringify([{ code, me: seat, name: roomName || "" }, ...list].slice(0, 8)));
-  store.set("room", code);
-  store.set("me_" + code, seat);
+// ── Opening a room ────────────────────────────────────────────────────────
+function remember(extra = {}) {
+  store.set("sg2:" + roomId, JSON.stringify({ ...saved, pw: password, ...(hostKey ? { hk: hostKey } : {}), ...extra }));
+  // The password stays on this phone, not in the address bar.
+  if (params.has("pw") || params.has("h")) history.replaceState(null, "", `#r=${roomId}`);
 }
 
-function newCode() {
-  const abc = "abcdefghijkmnpqrstuvwxyz23456789";
-  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => abc[b % 32]).join("");
+async function openRoom() {
+  if (!password) return paint(passwordScreen());
+  paint(centerMsg("Unlocking your room…"));
+  key = await roomKey(roomId, password);
+  let meta = (await get(R("meta"))).val();
+  if (!meta && hostKey) {
+    // A host link for a room that doesn't exist yet (from the setup page or your own app): create it.
+    const hn = (params.get("hn") || "").trim().slice(0, 20);
+    if (!hn) return paint(hostSetupScreen());
+    meta = await createRoom(hn, params.get("ha") || "👦", params.get("rn") || "Learning");
+  }
+  if (!meta) { store.del("sg2:" + roomId); password = null; return paint(passwordScreen("That password doesn't open this room.")); }
+  if (hostKey) {
+    if ((await sha256(hostKey)) !== meta.hostKeyHash) return paint(centerMsg("This host link doesn't belong to this room.", "Ask the room's owner for the right link."));
+    me = "A";
+  } else me = "B";
+  remember({ seat: me });
+  start();
 }
 
-function codeFrom(text) {
-  const t = (text || "").trim();
-  const m = t.match(/room=([a-z0-9]{24,})/i);
-  if (m) return m[1];
-  return /^[a-z0-9]{24,}$/i.test(t) ? t : null;
+async function createRoom(hostName, hostIcon, roomName) {
+  const meta = { name: roomName.slice(0, 30) || "Learning", mode: "duo", seats: 2, hostKeyHash: await sha256(hostKey), createdAt: serverTimestamp(), guestOpen: true };
+  const res = await runTransaction(R("meta"), (cur) => (cur ? undefined : meta));
+  if (res.committed) await set(R("players/A"), { name: hostName, icon: hostIcon });
+  return (await get(R("meta"))).val();
 }
 
-
-function landing() {
-  const join = () => {
-    const code = codeFrom($("#jl").value);
-    if (!code) { $("#err2").textContent = "Paste the whole link you were sent."; return; }
-    location.hash = `room=${code}`;
-  };
-  $("#app").replaceChildren(h("main", { class: "center" },
-    h("div", { class: "duo" }, h("span", {}, icon("A")), h("span", { class: "heart beat" }, "💕"), h("span", {}, icon("B"))),
-    h("h1", {}, `${PEOPLE.A.full} & ${PEOPLE.B.full}`),
-    h("p", { class: "mute" }, "English games for two. Open the link Shubham sent you, or paste it here."),
-    h("input", { id: "jl", placeholder: "Paste the link" }),
-    h("div", { id: "err2", class: "err" }),
-    h("button", { class: "primary", onclick: join }, "Open")));
-}
-
-async function start() {
-  // The whole room, fresh each time: a cleared game must disappear on both phones.
+function start() {
   onValue(R(), (s) => {
     const prev = state, first = !loaded;
     state = { ...EMPTY, ...(s.val() || {}) };
     loaded = true;
     if (!first) celebrate(prev);
     settleFreezes();
-    if (me) {
+    if (seated && !first) {
       const o = other(me);
-      if (!first) {
-        if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is online 💖`);
-        else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
-        if (!(prev.players?.A?.ready && prev.players?.B?.ready && prev.players?.A?.online && prev.players?.B?.online) && bothReady()) toast("Both ready! May the best one win 🏆💕");
-      }
-      // Someone opened this seat on another phone: this one steps aside.
-      if (seated && state.players?.[me]?.device && state.players[me].device !== device) seated = false;
+      if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is here`);
+      else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
+      if (prev.live?.phase === "howto" && state.live?.phase === "count") toast("Both ready. Here we go!");
     }
-    render();
+    // Someone moved this seat to another phone: this one steps aside.
+    if (seated && state.players?.[me]?.device && state.players[me].device !== device) { seated = false; blocked = { kind: "moved" }; }
+    // Back after a dropped connection (or another tab closed): say we're here again.
+    else if (seated && state.players?.[me] && !state.players[me].online) {
+      update(R(`players/${me}`), { online: true, seen: serverTimestamp() });
+      onDisconnect(R(`players/${me}`)).update({ online: false, seen: serverTimestamp() });
+    }
+    if (first) claimSeat(); else render();
   });
-  if (me) takeSeat(me); else render();
-  setInterval(tick, 500);
+  setInterval(tick, 300);
+}
+
+/** Takes this phone's seat. [force] moves the host's seat here from another phone. [profile] is a new guest's name. */
+async function claimSeat(force = false, profile = null) {
+  const o = other(me);
+  if (state.players?.[o]?.device === device) { blocked = { kind: "same" }; return render(); }
+  const guestOpen = !!state.meta?.guestOpen;
+  if (me === "B" && !profile && state.players?.B?.device !== device) {
+    blocked = { kind: state.players?.B?.device && !guestOpen ? "full" : "name" };
+    return render();
+  }
+  const mine = R(`players/${me}`);
+  let why = null;
+  const res = await runTransaction(mine, (cur) => {
+    why = null;
+    if (cur?.device && cur.device !== device) {
+      if (me === "A" && cur.online && !force) { why = "busy"; return; }
+      if (me === "B" && !guestOpen) { why = "full"; return; }
+    }
+    return { ...(cur || {}), ...(profile || {}), online: true, device, seen: Date.now() };
+  });
+  if (!res.committed) { blocked = { kind: why || "busy" }; return render(); }
+  if (me === "B" && guestOpen) await update(R("meta"), { guestOpen: false });
+  blocked = null; seated = true;
+  onDisconnect(mine).update({ online: false, seen: serverTimestamp() });
+  render();
 }
 
 // Missed days use a freeze, and freezes are earned, in one transaction, so both phones agree.
@@ -153,29 +205,16 @@ async function settleFreezes() {
   settling = false;
 }
 
-/** Toasts when something good happened since the last update: streak milestones, a freeze earned, a new level. */
+/** Toasts when something good happened: streak milestones, a freeze, a new stage, a new band. */
 function celebrate(prev) {
   const a = streakNow(prev), b = streakNow();
-  if (b.streak > a.streak && [7, 14, 30, 50, 100].includes(b.streak)) toast(`🔥 ${b.streak}-day streak together! ${b.streak === 7 ? "You earned a streak freeze ❄️" : "Amazing!"}`);
-  else if (b.freezes > a.freezes && b.streak > 0) toast(`❄️ Streak freeze earned (${b.freezes}/2). A missed day won't break your streak.`);
-  if (lvl() > lvl(prev)) toast(`⭐ Level ${lvl()}! Games get a little harder.`);
-}
-
-/** Takes [seat] on this phone, unless it's open on another phone right now (then [force] moves it here). */
-async function takeSeat(seat, force = false) {
-  me = seat; busy = null; seating = true; render();
-  const mine = R(`players/${seat}`);
-  const res = await runTransaction(mine, (cur) => {
-    if (cur && cur.online && cur.device && cur.device !== device && !force) return; // abort: in use elsewhere
-    return { ...(cur || {}), name: PEOPLE[seat].name, online: true, ready: false, device, seen: Date.now() };
-  });
-  seating = false;
-  if (!res.committed) { busy = seat; seated = false; render(); return; }
-  seated = true;
-  rememberRoom(room, seat, ROOM_NAME);
-  if (!state.meta?.name) update(R("meta"), { name: ROOM_NAME, createdAt: serverTimestamp() });
-  onDisconnect(mine).update({ online: false, ready: false, seen: serverTimestamp() });
-  render();
+  if (b.streak > a.streak && [7, 14, 30, 50, 100].includes(b.streak)) toast(`🔥 ${b.streak}-day streak together!`);
+  else if (b.freezes > a.freezes && b.streak > 0) toast(`❄️ Streak freeze earned (${b.freezes}/2).`);
+  if (lvl() > lvl(prev)) toast(`⭐ Stage ${lvl()}: ${P.STAGES[lvl()]}. The games get a little harder.`);
+  for (const p of SEATS) {
+    const was = P.band(P.personalXp(prev.history, p)), is = P.band(P.personalXp(state.history, p));
+    if (is.index > was.index) toast(`🎓 ${p === me ? "You reached" : name(p) + " reached"} band ${is.band}!`);
+  }
 }
 
 let toastTimer;
@@ -183,15 +222,18 @@ function toast(text) {
   let t = $("#toast");
   if (!t) { t = h("div", { id: "toast", class: "toast" }); document.body.append(t); }
   t.textContent = text; t.classList.add("show");
-  if (navigator.vibrate) navigator.vibrate(80);
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3500);
+  if (navigator.vibrate) navigator.vibrate(60);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 
-async function share() {
-  const url = inviteLink();
-  const text = `${name(other(me))} 💕 this is your link for our English games: ${url}`;
-  if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text: `${name(other(me))} 💕 this is your link for our English games`, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
-  try { await navigator.clipboard.writeText(text); toast("Link copied. Paste it in a message."); } catch { prompt("Copy this link:", url); }
+async function shareGuest() {
+  const url = guestLink();
+  const text = "Join me for English games (I'll tell you the password):";
+  if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  copy(url, "Guest link copied. Tell them the password separately.");
+}
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { prompt("Copy this:", text); }
 }
 
 // ── Actions on the shared game (transactions, so both phones agree) ──────
@@ -203,48 +245,91 @@ function act(fn) {
   });
 }
 
-function addPoints(live, p, n, why) {
-  live.scores[p] = (live.scores[p] || 0) + n;
-  live.log = [...(live.log || []).slice(-30), `${name(p)} ${n >= 0 ? "+" : ""}${n} · ${why}`];
-  return live;
+/**
+ * Adds points. [good] true counts toward a combo (3 in a row: +1 bonus each; 5 in a row: the On fire badge);
+ * false breaks it. Points come from the game or from the other player, never from yourself.
+ */
+function award(l, p, n, why, good = null) {
+  l.scores[p] = (l.scores[p] || 0) + n;
+  l.log = [...(l.log || []).slice(-30), `${name(p)} ${n >= 0 ? "+" : ""}${n} · ${why}`];
+  l.combo ||= { A: 0, B: 0 };
+  if (good === true) {
+    l.combo[p] = (l.combo[p] || 0) + 1;
+    if (l.combo[p] >= 3) { l.scores[p] += 1; l.log.push(`${name(p)} +1 · combo ×${l.combo[p]} 🔥`); }
+    if (l.combo[p] >= 5) feat(l, p, "fire");
+  } else if (good === false) l.combo[p] = 0;
+  return l;
 }
+const miss = (l, p) => { l.combo ||= { A: 0, B: 0 }; l.combo[p] = 0; return l; };
+function feat(l, p, f) { l.feats ||= {}; l.feats[p] = [...new Set([...(l.feats[p] || []), f])]; }
 
 let saving = null;
 function finishGame() { return (saving ||= saveGame().finally(() => { saving = null; })); }
 async function saveGame() {
-  // Saves the result once, whichever phone gets there first; the end screen stays until "Back to games".
-  const res = await runTransaction(R("live"), (x) => { if (!x || x.saved) return; x.saved = true; return x; });
+  // Saves the result once, whichever phone gets there first. History is only ever added to.
+  const res = await runTransaction(R("live"), (x) => { if (!x || x.saved || x.phase !== "end") return; x.saved = true; return x; });
   if (!res.committed) return;
   const l = res.snapshot.val();
   const scores = { A: l.scores?.A || 0, B: l.scores?.B || 0 };
-  const secs = Math.round((now() - l.startedAt) / 1000);
-  await push(R("history"), { game: l.game, at: serverTimestamp(), day: today(), scores, secs });
-  await runTransaction(R("totals"), (t) => ({ A: (t?.A || 0) + scores.A, B: (t?.B || 0) + scores.B }));
-  await runTransaction(R(`days/${today()}`), (d) => ({ games: (d?.games || 0) + 1, secs: (d?.secs || 0) + secs }));
+  const secs = Math.round((now() - (l.playAt || l.startedAt)) / 1000);
+  await push(R("history"), { game: l.game, at: serverTimestamp(), day: today(), scores, secs, mult: l.mult || 1, early: !!l.early, feats: l.feats || {} });
+  await runTransaction(R("totals"), (t) => ({ A: (t?.A || 0) + Math.max(0, scores.A), B: (t?.B || 0) + Math.max(0, scores.B) }));
+  // A game ended early still gives XP, but only a finished game keeps the streak going.
+  if (!l.early) await runTransaction(R(`days/${today()}`), (d) => ({ games: (d?.games || 0) + 1, secs: (d?.secs || 0) + secs }));
 }
 
-// Timers: whichever phone notices first applies the timeout (once, by deadline id).
+// Timers and the 3-2-1: whichever phone notices first applies it (once, by its id).
 function tick() {
   const l = state.live;
-  const g = l && GAMES[l.game];
-  // Timers stop while one of you is offline.
-  if (l && l.phase === "play" && l.deadline && now() > l.deadline && g?.timeout && online("A") && online("B")) {
+  if (!l || !bothHere()) return;
+  const g = GAMES[l.game];
+  if (l.phase === "count" && now() >= l.goAt) {
+    const id = l.goAt;
+    act((x) => { if (x.phase !== "count" || x.goAt !== id) return; x.phase = "play"; x.playAt = now(); return GAMES[x.game].begin ? GAMES[x.game].begin(x) : x; });
+  }
+  if (l.phase === "play" && l.deadline && now() > l.deadline && g?.timeout) {
     const id = l.deadline;
     act((x) => (x.deadline === id ? g.timeout(x) : undefined));
   }
   const t = $("#timer");
-  if (t && l?.deadline) t.textContent = Math.max(0, Math.ceil((l.deadline - now()) / 1000)) + "s";
+  if (t && l.deadline) t.textContent = Math.max(0, Math.ceil((l.deadline - now()) / 1000)) + "s";
+  const c = $("#count");
+  if (c && l.goAt) c.textContent = Math.max(1, Math.ceil((l.goAt - now()) / 1000));
 }
 
-// ── The games ─────────────────────────────────────────────────────────────
-// Each game: rules, start(), view(live, myTurn) and, if timed, timeout(live).
-const turnOf = (l) => l.turn;
+// ── Pieces the games share ────────────────────────────────────────────────
 const nextTurn = (l, secs) => { l.turn = other(l.turn); l.round = (l.round || 0) + 1; l.deadline = secs ? now() + secs * 1000 : null; return l; };
-const rateButtons = (label, max, fn) => h("div", { class: "row" }, ...Array.from({ length: max + 1 }, (_, i) => h("button", { class: "chip", onclick: () => fn(i) }, `${i}`)), h("span", { class: "mute" }, label));
+const endIfDone = (l) => { if (l.round >= l.maxRounds) l.phase = "end"; return l; };
 const card = (...k) => h("div", { class: "card" }, ...k);
 const big = (t) => h("div", { class: "big" }, t);
-const whoTurn = (l) => h("div", { class: "kicker" }, `${l.turn === me ? "YOUR TURN" : name(l.turn).toUpperCase() + "'S TURN"} · ROUND ${Math.min(l.round + 1, l.maxRounds)}/${l.maxRounds}`);
-const endIfDone = (l) => { if (l.round >= l.maxRounds) l.phase = "end"; return l; };
+const timer = () => h("div", { id: "timer", class: "timer" });
+const whoTurn = (l, verb = "TURN") => h("div", { class: "kicker" }, `${l.turn === me ? "YOUR " + verb : name(l.turn).toUpperCase() + "'S " + verb} · ${Math.min(l.round + 1, l.maxRounds)}/${l.maxRounds}`);
+const turnId = (l) => `${l.startedAt}:${l.round}:${l.data?.i ?? ""}`;
+
+/** Tick boxes the listener uses to score an answer; one point each. They survive redraws until the turn moves on. */
+function checks(l, items, label, give) {
+  const id = turnId(l);
+  if (ui.id !== id) ui = { id, on: new Set() };
+  const on = ui.on;
+  const txt = () => `Give ${on.size} point${on.size === 1 ? "" : "s"}`;
+  const btn = h("button", { class: "primary" }, txt());
+  const boxes = items.map(([k, hint]) => h("button", { class: "check" + (on.has(k) ? " on" : ""), onclick: (e) => {
+    on.has(k) ? on.delete(k) : on.add(k); e.currentTarget.classList.toggle("on"); btn.textContent = txt();
+  } }, h("b", {}, k), hint ? h("span", {}, hint) : null));
+  btn.addEventListener("click", () => { const n = on.size; ui = {}; give(n); });
+  return card(h("div", { class: "kicker" }, label), h("div", { class: "checks" }, boxes), btn);
+}
+/** The four IELTS speaking criteria (TOEFL scores much the same things). */
+const RUBRIC = [
+  ["Fluency", "kept going, few long pauses"], ["Vocabulary", "precise, varied words"],
+  ["Grammar", "mostly correct, some longer sentences"], ["Pronunciation", "clear and easy to follow"],
+];
+const rubric = (l, who, give) => checks(l, RUBRIC, `Score ${name(who)}'s answer`, give);
+/** Rubric points go to the speaker; 4/4 earns the Perfect badge, 3+ keeps a combo going. */
+function rubricAward(x, p, n, why, mult = 1) {
+  if (n === 4) feat(x, p, "perfect");
+  return award(x, p, n * mult, why, n >= 3 ? true : n <= 1 ? false : null);
+}
 
 async function checkWord(w) {
   try {
@@ -253,16 +338,20 @@ async function checkWord(w) {
   } catch { return true; } // offline: trust the players
 }
 
+// ── The games ─────────────────────────────────────────────────────────────
+// Each game: title, group, minutes, why (what it trains), rules, scoring, start(), view(live, mine),
+// and optionally begin(live) (when play starts) and timeout(live).
 const GAMES = {
   chain: {
-    title: "Word Chain", minutes: 5,
-    get rules() { return ["Say a word, then type it.", "Your word must start with the LAST letter of the previous word.", "No repeats, real English words only (checked by a dictionary).", `${T().chainSecs} seconds per turn.`]; },
-    get scoring() { return `+1 per good word (+2 if 7 letters or more). Wrong word or time out: your partner gets +2. First to ${T().chainTarget} wins.`; },
+    title: "Word Chain", group: "Warm-up", minutes: 5, why: "Vocabulary recall under time pressure.",
+    get rules() { return ["Say a word, then type it.", "It must start with the LAST letter of the previous word.", "No repeats; real English words only (checked by a dictionary).", `${T().chainSecs} seconds per turn.`]; },
+    get scoring() { return `+1 per word (+2 for 7 letters or more). Wrong word or time out: your partner gets +2. First to ${T().chainTarget} wins.`; },
     start: () => ({ letter: pick("abcdefghilmnoprstw".split("")), used: [], last: "" }),
-    timeout: (l) => { addPoints(l, other(l.turn), 2, "time ran out"); return nextTurn(l, T().chainSecs); },
+    begin: (l) => { l.deadline = now() + T().chainSecs * 1000; return l; },
+    timeout: (l) => { miss(l, l.turn); award(l, other(l.turn), 2, "time ran out"); return nextTurn(l, T().chainSecs); },
     view(l, mine) {
       const d = l.data;
-      const input = h("input", { placeholder: `A word starting with ${d.letter.toUpperCase()}`, autocapitalize: "off", autocomplete: "off" });
+      const input = h("input", { id: "w", placeholder: `A word starting with ${d.letter.toUpperCase()}`, autocapitalize: "off", autocomplete: "off" });
       const msg = h("div", { class: "mute" });
       const submit = async () => {
         const w = input.value.trim().toLowerCase().replace(/[^a-z'-]/g, "");
@@ -271,10 +360,11 @@ const GAMES = {
         if ((d.used || []).includes(w)) { msg.textContent = "Already used!"; return; }
         msg.textContent = "Checking…";
         const ok = await checkWord(w);
+        input.value = "";
         act((x) => {
           if (x.turn !== me) return;
-          if (!ok) { addPoints(x, other(me), 2, `"${w}" isn't a word`); return nextTurn(x, T().chainSecs); }
-          addPoints(x, me, w.length >= 7 ? 2 : 1, w);
+          if (!ok) { miss(x, me); award(x, other(me), 2, `"${w}" isn't a word`); return nextTurn(x, T().chainSecs); }
+          award(x, me, w.length >= 7 ? 2 : 1, w, true);
           x.data.used = [...(x.data.used || []), w]; x.data.last = w; x.data.letter = w.at(-1);
           if ((x.scores[me] || 0) >= T().chainTarget) { x.phase = "end"; return x; }
           return nextTurn(x, T().chainSecs);
@@ -282,201 +372,280 @@ const GAMES = {
       };
       input.addEventListener("keydown", (e) => e.key === "Enter" && submit());
       return [
-        h("div", { class: "kicker" }, l.turn === me ? "YOUR TURN" : `${name(l.turn).toUpperCase()}'S TURN`),
-        card(d.last ? h("div", { class: "mute" }, `Last word: ${d.last}`) : null, big(d.letter.toUpperCase()), h("div", { id: "timer", class: "timer" })),
+        h("div", { class: "kicker" }, mine ? "YOUR TURN" : `${name(l.turn).toUpperCase()}'S TURN`),
+        card(d.last ? h("div", { class: "mute" }, `Last word: ${d.last}`) : null, big(d.letter.toUpperCase()), timer()),
         mine ? [input, h("button", { class: "primary", onclick: submit }, "Send"), msg] : h("p", { class: "mute" }, "Listen… then it's your turn."),
         h("div", { class: "used" }, (d.used || []).slice(-12).join(" · ")),
       ];
     },
   },
 
-  jam: {
-    title: "Just a Minute", minutes: 6,
-    rules: ["Talk for 60 seconds on the topic without hesitating, repeating yourself or going off topic.", "The listener taps Hesitation, Repetition or Deviation when it happens.", "Then swap. 4 rounds."],
-    scoring: "Speaker: +1 per 10 seconds, +3 for the full minute. Listener: +1 per fair challenge. A third challenge ends the turn.",
-    start: () => ({ topic: pickP(C.JAM_TOPICS, C.JAM_TOPICS_HARD), talking: false, challenges: 0, began: 0 }),
+  synonyms: {
+    title: "Synonym Tennis", group: "Warm-up", minutes: 4, why: "Lexical range: IELTS rewards not repeating the same word.",
+    get rules() { return ["Take turns saying a synonym (or close meaning) for the word, then type it.", `No repeats. ${T().synonymSecs} seconds per hit.`, "If your partner's word doesn't fit, tap ✗ on your turn and win the point."]; },
+    get scoring() { return `Each good synonym: +1. No answer in time or a fair ✗: your partner wins the point (+2) and a new word starts. First to ${T().synonymTarget}.`; },
+    start: () => ({ word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] }),
+    begin: (l) => { l.deadline = now() + T().synonymSecs * 1000; return l; },
+    timeout: (l) => { miss(l, l.turn); award(l, other(l.turn), 2, "no synonym"); l.data = { word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] }; return nextTurn(l, T().synonymSecs); },
     view(l, mine) {
       const d = l.data;
-      const speaker = l.turn;
+      const input = h("input", { id: "w", placeholder: `Another word for "${d.word}"`, autocapitalize: "off", autocomplete: "off" });
+      const send = () => {
+        const w = input.value.trim().toLowerCase();
+        if (!w || w === d.word || (d.said || []).includes(w)) return;
+        input.value = "";
+        act((x) => { if (x.turn !== me) return; award(x, me, 1, w, true); x.data.said = [...(x.data.said || []), w]; if ((x.scores[me] || 0) >= T().synonymTarget) { x.phase = "end"; return x; } return nextTurn(x, T().synonymSecs); });
+      };
+      input.addEventListener("keydown", (e) => e.key === "Enter" && send());
+      const reject = () => act((x) => {
+        if (x.turn !== me || !(x.data.said || []).length) return;
+        const last = x.data.said.pop();
+        award(x, other(me), -1, `"${last}" doesn't fit`, false);
+        award(x, me, 2, `✗ "${last}" doesn't fit`);
+        x.data = { word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] };
+        x.deadline = now() + T().synonymSecs * 1000;
+        return x;
+      });
+      return [h("div", { class: "kicker" }, mine ? "YOUR HIT" : `${name(l.turn).toUpperCase()}'S HIT`), card(big(d.word), timer(), h("div", { class: "used" }, (d.said || []).join(" · "))),
+        mine ? [input, h("button", { class: "primary", onclick: send }, "Hit"), (d.said || []).length ? h("button", { class: "chip", onclick: reject }, `✗ "${d.said.at(-1)}" doesn't fit`) : null]
+          : h("p", { class: "mute" }, "Listen… then it's your hit.")];
+    },
+  },
+
+  taboo: {
+    title: "Taboo", group: "Warm-up", minutes: 6, why: "Paraphrasing: explaining a word you can't say, a key IELTS skill.",
+    rules: ["The describer sees a word and four forbidden words, and explains the word without saying any of them.", "The guesser says guesses out loud and taps “We got it” when the describer says yes.", "60 seconds per turn, as many cards as you can, then swap."],
+    scoring: "Each word guessed: +1 to the describer and +1 to the guesser. Forbidden word said: −1 to the describer.",
+    start: () => ({ card: pickP(C.TABOO, C.TABOO_HARD), going: false }),
+    timeout: (l) => { l.data = { card: pickP(C.TABOO, C.TABOO_HARD), going: false }; l.deadline = null; return endIfDone(nextTurn(l, 0)); },
+    view(l) {
+      const d = l.data, describer = l.turn;
+      if (!d.going) return [whoTurn(l), card(big(describer === me ? "You describe" : `${name(describer)} describes`), h("p", { class: "mute" }, "60 seconds.")),
+        describer === me ? h("button", { class: "primary", onclick: () => act((x) => { if (x.data.going) return; x.data.going = true; x.deadline = now() + 60000; return x; }) }, "Start") : h("p", { class: "mute" }, `${name(describer)} starts when ready.`)];
+      const next = (fn) => act((x) => { if (!x.data.going) return; fn(x); x.data.card = pickP(C.TABOO, C.TABOO_HARD); return x; });
+      if (describer !== me) return [whoTurn(l), card(big("Guess the word!"), timer()),
+        h("button", { class: "primary big-btn", onclick: () => next((x) => { award(x, describer, 1, "described " + x.data.card[0], true); award(x, me, 1, "guessed " + x.data.card[0]); }) }, "We got it ✓")];
+      const [word, banned] = d.card;
+      return [whoTurn(l), card(big(word), h("div", { class: "banned" }, banned.map((b) => h("span", {}, b))), timer()),
+        h("p", { class: "mute" }, `${name(other(me))} taps “We got it” when they guess right.`),
+        h("div", { class: "row" },
+          h("button", { class: "chip", onclick: () => next((x) => award(x, describer, -1, "said a taboo word", false)) }, "I said a taboo word"),
+          h("button", { class: "chip", onclick: () => next(() => {}) }, "Skip"))];
+    },
+  },
+
+  hotseat: {
+    title: "IELTS Interview", group: "IELTS", minutes: 9, why: "The real IELTS Speaking test: Part 1 questions, then a Part 2 long turn.",
+    rules: ["The examiner reads three Part 1 questions. Answer each in 2–4 sentences: answer, reason, example.", "Then a Part 2 card: 1 minute to prepare, then talk for up to 2 minutes.", "The examiner scores each answer on the four IELTS criteria. Then swap."],
+    scoring: "+1 for each criterion met: fluency, vocabulary, grammar, pronunciation. Part 2 counts double.",
+    start: () => ({ qs: [...shuffle(C.PART1).slice(0, 3), pick(C.PART2)], i: 0, stage: "ask" }),
+    timeout(l) {
+      if (l.data.stage === "prep") { l.data.stage = "talk"; l.deadline = now() + 120000; }
+      else { l.data.stage = "rate"; l.deadline = null; }
+      return l;
+    },
+    view(l) {
+      const answerer = l.turn, asker = other(answerer), d = l.data, q = d.qs[d.i];
+      const part2 = d.i === d.qs.length - 1;
+      const head = h("div", { class: "kicker" }, `${answerer === me ? "YOU ANSWER" : name(answerer).toUpperCase() + " ANSWERS"} · ${part2 ? "PART 2" : "PART 1 · QUESTION " + (d.i + 1) + "/3"} · TURN ${Math.min(l.round + 1, l.maxRounds)}/${l.maxRounds}`);
+      if (part2) {
+        const stageLine = { prep: "Prepare: make notes", talk: "Talk", rate: "Time's up" }[d.stage];
+        const cardEl = card(h("div", { class: "kicker" }, "PART 2 CARD"), h("p", { class: "cue" }, q), stageLine ? h("div", { class: "mute" }, stageLine) : null, d.stage === "prep" || d.stage === "talk" ? timer() : null);
+        if (asker !== me) return [head, cardEl, h("p", { class: "mute" }, d.stage === "ask" ? `${name(asker)} starts your minute of preparation.` : d.stage === "prep" ? "Plan what you'll say. Then talk for up to 2 minutes." : "Talk until the time runs out or you've finished.")];
+        const startBtn = d.stage === "ask" ? h("button", { class: "primary", onclick: () => act((x) => { if (x.data.stage !== "ask") return; x.data.stage = "prep"; x.deadline = now() + 60000; return x; }) }, "Start 1-minute preparation")
+          : d.stage === "prep" ? h("button", { class: "chip", onclick: () => act((x) => { if (x.data.stage !== "prep") return; x.data.stage = "talk"; x.deadline = now() + 120000; return x; }) }, "They're ready: start the 2 minutes") : null;
+        return [head, cardEl, startBtn, d.stage === "talk" || d.stage === "rate" ? rubric(l, answerer, (n) => act((x) => {
+          if (x.data.i !== d.i || x.turn !== answerer) return;
+          rubricAward(x, answerer, n, "Part 2", 2);
+          x.data = { qs: [...shuffle(C.PART1).slice(0, 3), pick(C.PART2)], i: 0, stage: "ask" }; x.deadline = null;
+          return endIfDone(nextTurn(x, 0));
+        })) : null];
+      }
+      if (asker !== me) return [head, card(big("Listen to the question")), h("p", { class: "mute" }, "Answer out loud: answer, reason, example.")];
+      return [head, card(h("div", { class: "kicker" }, "ASK"), big(q)),
+        rubric(l, answerer, (n) => act((x) => { if (x.data.i !== d.i || x.turn !== answerer) return; rubricAward(x, answerer, n, "Part 1"); x.data.i++; return x; }))];
+    },
+  },
+
+  duel: {
+    title: "Opinion Duel", group: "IELTS", minutes: 8, why: "IELTS Part 3: give and defend an opinion on an abstract question.",
+    rules: ["You both answer the same Part 3 question, one after the other, 45 seconds each.", "Give a clear opinion, two reasons and an example. Compare views: “On the other hand…”.", "The listener scores each answer on the four IELTS criteria."],
+    scoring: "+1 per criterion met. The better answer to each question wins +2 more.",
+    start: () => ({ q: pick(C.PART3), sc: {}, going: false }),
+    timeout: (l) => { l.data.going = false; l.data.done = true; l.deadline = null; return l; },
+    view(l) {
+      const sp = l.turn, d = l.data, second = Object.keys(d.sc || {}).length === 1;
+      const head = whoTurn(l, "ANSWER");
+      const qCard = card(h("div", { class: "kicker" }, second ? "SAME QUESTION, SECOND ANSWER" : "PART 3 QUESTION"), big(d.q), d.going ? timer() : null);
+      if (!d.going && !d.done) return [head, qCard, sp === me ? h("button", { class: "primary", onclick: () => act((x) => { if (x.turn !== me || x.data.going) return; x.data.going = true; x.deadline = now() + 45000; return x; }) }, "Start my 45 seconds") : h("p", { class: "mute" }, `${name(sp)} starts when ready.`)];
+      if (sp === me) return [head, qCard, h("p", { class: "mute" }, d.done ? `Time. ${name(other(me))} is scoring you.` : "Opinion, reasons, example. Go!")];
+      return [head, qCard, rubric(l, sp, (n) => act((x) => {
+        if (x.turn !== sp || x.data.sc?.[sp] != null) return;
+        rubricAward(x, sp, n, "Part 3 answer");
+        x.data.sc = { ...(x.data.sc || {}), [sp]: n };
+        x.deadline = null;
+        x.round++;
+        if (Object.keys(x.data.sc).length === 2) {
+          const { A: a, B: b } = x.data.sc;
+          if (a !== b) award(x, a > b ? "A" : "B", 2, "won the duel", true);
+          // Whoever answered second answers first next time, so the turn stays.
+          x.data = { q: pick(C.PART3), sc: {}, going: false };
+          return endIfDone(x);
+        }
+        x.data.going = false; x.data.done = false;
+        x.turn = other(x.turn);
+        return x;
+      }))];
+    },
+  },
+
+  jam: {
+    title: "Just a Minute", group: "IELTS", minutes: 6, why: "Fluency: long turns without hesitating, like IELTS Part 2.",
+    rules: ["Talk for 60 seconds on the topic without hesitating, repeating yourself or going off topic.", "The listener taps Hesitation, Repetition or Deviation when it happens.", "Then swap."],
+    scoring: "Speaker: +1 per 10 seconds, +3 for the full minute. Listener: +1 per fair challenge. A third challenge ends the turn.",
+    start: () => ({ topic: pickP(C.JAM_TOPICS, C.JAM_TOPICS_HARD), talking: false, challenges: 0, began: 0 }),
+    timeout(l) {
+      award(l, l.turn, 9, "full minute!", true); feat(l, l.turn, "minute");
+      l.data = { topic: pickP(C.JAM_TOPICS, C.JAM_TOPICS_HARD), talking: false, challenges: 0, began: 0 };
+      l.deadline = null;
+      return endIfDone(nextTurn(l, 0));
+    },
+    view(l) {
+      const d = l.data, speaker = l.turn;
       const endTurn = (x, reason) => {
         const secs = Math.min(60, Math.round((now() - x.data.began) / 1000));
-        addPoints(x, speaker, Math.floor(secs / 10) + (secs >= 60 ? 3 : 0), `${secs}s talking${reason ? " · " + reason : ""}`);
+        award(x, speaker, Math.floor(secs / 10), `${secs}s talking · ${reason}`, false);
         x.data = { topic: pickP(C.JAM_TOPICS, C.JAM_TOPICS_HARD), talking: false, challenges: 0, began: 0 };
         x.deadline = null;
         return endIfDone(nextTurn(x, 0));
       };
       if (!d.talking) return [whoTurn(l), card(h("div", { class: "kicker" }, "TOPIC"), big(d.topic)),
-        speaker === me ? h("button", { class: "primary", onclick: () => act((x) => { x.data.talking = true; x.data.began = now(); x.deadline = now() + 60000; return x; }) }, "Start my minute")
+        speaker === me ? h("button", { class: "primary", onclick: () => act((x) => { if (x.data.talking) return; x.data.talking = true; x.data.began = now(); x.deadline = now() + 60000; return x; }) }, "Start my minute")
           : h("p", { class: "mute" }, `${name(speaker)} starts when ready.`)];
       const challenge = (kind) => act((x) => {
-        addPoints(x, other(speaker), 1, kind);
+        if (!x.data.talking || x.turn !== speaker) return;
+        award(x, other(speaker), 1, kind);
         x.data.challenges++;
-        if (x.data.challenges >= 3) return endTurn(x, "3 challenges");
-        return x;
+        return x.data.challenges >= 3 ? endTurn(x, "3 challenges") : x;
       });
-      return [whoTurn(l), card(h("div", { class: "kicker" }, "TOPIC"), big(d.topic), h("div", { id: "timer", class: "timer" }), h("div", { class: "mute" }, `${d.challenges}/3 challenges`)),
+      return [whoTurn(l), card(h("div", { class: "kicker" }, "TOPIC"), big(d.topic), timer(), h("div", { class: "mute" }, `${d.challenges}/3 challenges`)),
         speaker === me ? h("p", {}, "Keep talking!") : h("div", { class: "row" }, ...["Hesitation", "Repetition", "Deviation"].map((k) => h("button", { class: "chip", onclick: () => challenge(k) }, k)))];
-    },
-    timeout(l) {
-      const speaker = l.turn;
-      addPoints(l, speaker, 9, "full minute!");
-      l.data = { topic: pickP(C.JAM_TOPICS, C.JAM_TOPICS_HARD), talking: false, challenges: 0, began: 0 };
-      l.deadline = null;
-      return endIfDone(nextTurn(l, 0));
-    },
-  },
-
-  taboo: {
-    title: "Taboo", minutes: 6,
-    rules: ["The describer sees a word and four forbidden words. Explain the word without saying any of them.", "The guesser says guesses out loud.", "60 seconds per turn, as many cards as you can. 4 turns."],
-    scoring: "Each word guessed: +1 to both. Forbidden word said: −1 to the describer.",
-    start: () => ({ card: pickP(C.TABOO, C.TABOO_HARD), going: false }),
-    timeout: (l) => { l.data = { card: pickP(C.TABOO, C.TABOO_HARD), going: false }; l.deadline = null; return endIfDone(nextTurn(l, 0)); },
-    view(l, mine) {
-      const d = l.data;
-      const describer = l.turn;
-      if (!d.going) return [whoTurn(l), card(big(describer === me ? "You describe" : `${name(describer)} describes`), h("p", { class: "mute" }, "60 seconds. Ready?")),
-        describer === me ? h("button", { class: "primary", onclick: () => act((x) => { x.data.going = true; x.deadline = now() + 60000; return x; }) }, "Start") : null];
-      if (describer !== me) return [whoTurn(l), card(big("Guess the word!"), h("div", { id: "timer", class: "timer" })), h("p", { class: "mute" }, "Say your guesses out loud.")];
-      const [word, banned] = d.card;
-      const next = (fn) => act((x) => { fn(x); x.data.card = pickP(C.TABOO, C.TABOO_HARD); return x; });
-      return [whoTurn(l), card(big(word), h("div", { class: "banned" }, banned.map((b) => h("span", {}, b))), h("div", { id: "timer", class: "timer" })),
-        h("div", { class: "row" },
-          h("button", { class: "primary", onclick: () => next((x) => { addPoints(x, describer, 1, word); addPoints(x, other(describer), 1, word); }) }, "Got it!"),
-          h("button", { class: "chip", onclick: () => next((x) => addPoints(x, describer, -1, "said a taboo word")) }, "I said a taboo word"),
-          h("button", { class: "chip", onclick: () => next(() => {}) }, "Skip"))];
     },
   },
 
   paraphrase: {
-    title: "Paraphrase Relay", minutes: 5,
-    rules: ["The speaker sees a sentence and says it in a different way, keeping the meaning.", "Use different words and structure, like IELTS paraphrasing.", "The listener scores it. 8 sentences, taking turns."],
-    scoring: "Listener gives 0–3: same meaning (+1), mostly different words (+1), correct grammar (+1).",
+    title: "Paraphrase Relay", group: "IELTS", minutes: 5, why: "Saying the same idea in new words: vocabulary and grammar range.",
+    rules: ["The speaker sees a sentence and says it a different way, keeping the meaning.", "Change the words AND the structure, as in IELTS paraphrasing.", "The listener scores it, then swap."],
+    scoring: "+1 each: same meaning, mostly new words, correct grammar.",
     start: () => ({ s: pickP(C.PARAPHRASE, C.PARAPHRASE_HARD) }),
-    view(l, mine) {
+    view(l) {
       const sp = l.turn;
       return [whoTurn(l), card(h("div", { class: "kicker" }, "SAY THIS ANOTHER WAY"), big(l.data.s)),
         sp === me ? h("p", { class: "mute" }, "Say your version out loud. Your partner scores it.")
-          : rateButtons(`Score ${name(sp)}'s version`, 3, (n) => act((x) => { addPoints(x, sp, n, "paraphrase"); x.data.s = pickP(C.PARAPHRASE, C.PARAPHRASE_HARD); return endIfDone(nextTurn(x, 0)); }))];
+          : checks(l, [["Meaning", "kept the same meaning"], ["New words", "mostly different words"], ["Grammar", "correct"]], `Score ${name(sp)}'s version`,
+            (n) => act((x) => { if (x.turn !== sp) return; award(x, sp, n, "paraphrase", n === 3 ? true : n <= 1 ? false : null); x.data.s = pickP(C.PARAPHRASE, C.PARAPHRASE_HARD); return endIfDone(nextTurn(x, 0)); }))];
+    },
+  },
+
+  repeat: {
+    title: "Listen & Repeat", group: "TOEFL", minutes: 4, why: "TOEFL 2026 task: hear a sentence once and repeat it exactly.",
+    rules: ["The reader reads a sentence out loud ONCE, then taps Start.", "The other player repeats it word for word before the timer ends (8–12 seconds).", "Sentences get longer as you go. Turns swap after each sentence."],
+    scoring: "Word perfect: +2. One or two small slips: +1. Missed: 0.",
+    start: () => ({ s: C.REPEAT[Math.floor(Math.random() * 12)], going: false }),
+    timeout: (l) => { l.data.going = false; l.data.done = true; l.deadline = null; return l; },
+    view(l) {
+      const rep = l.turn, reader = other(rep), d = l.data;
+      const secs = d.s.length < 45 ? 8 : d.s.length < 75 ? 10 : 12;
+      const nextS = (round) => { const [a, b] = round < 4 ? [0, 12] : round < 8 ? [12, 22] : [22, C.REPEAT.length]; return C.REPEAT[a + Math.floor(Math.random() * (b - a))]; };
+      if (reader !== me) return [whoTurn(l, "REPEAT"), card(big(d.going ? "Repeat it now!" : d.done ? "Time" : "Listen…"), d.going ? timer() : null), h("p", { class: "mute" }, `${name(reader)} reads it once. Repeat it exactly.`)];
+      const mark = (n, why) => act((x) => { if (x.turn !== rep || !(x.data.going || x.data.done)) return; award(x, rep, n, why, n === 2 ? true : n === 0 ? false : null); x.data = { s: nextS(x.round + 1), going: false }; x.deadline = null; return endIfDone(nextTurn(x, 0)); });
+      return [whoTurn(l, "REPEAT"), card(h("div", { class: "kicker" }, "READ THIS ONCE, CLEARLY"), big(d.s), d.going ? timer() : null),
+        !d.going && !d.done ? h("button", { class: "primary", onclick: () => act((x) => { if (x.data.going) return; x.data.going = true; x.deadline = now() + secs * 1000; return x; }) }, `Start ${secs} seconds`) : null,
+        d.going || d.done ? h("div", { class: "row" },
+          h("button", { class: "primary", onclick: () => mark(2, "word perfect") }, "Word perfect"),
+          h("button", { class: "chip", onclick: () => mark(1, "small slips") }, "Small slips"),
+          h("button", { class: "chip", onclick: () => mark(0, "missed") }, "Missed")) : null];
+    },
+  },
+
+  interview: {
+    title: "45-Second Interview", group: "TOEFL", minutes: 7, why: "TOEFL 2026 task: four questions, 45 seconds each, no preparation.",
+    rules: ["The interviewer reads a question and taps Start straight away: no preparation time.", "Answer for up to 45 seconds: your point, a reason, an example.", "Four questions, then swap."],
+    scoring: "+1 per criterion met: fluency, vocabulary, grammar, pronunciation.",
+    start: () => ({ qs: shuffle(C.INTERVIEW).slice(0, 4), i: 0, going: false }),
+    timeout: (l) => { l.data.going = false; l.data.done = true; l.deadline = null; return l; },
+    view(l) {
+      const ans = l.turn, asker = other(ans), d = l.data, q = d.qs[d.i];
+      const head = h("div", { class: "kicker" }, `${ans === me ? "YOU ANSWER" : name(ans).toUpperCase() + " ANSWERS"} · QUESTION ${d.i + 1}/${d.qs.length} · TURN ${Math.min(l.round + 1, l.maxRounds)}/${l.maxRounds}`);
+      if (asker !== me) return [head, card(big(d.going ? "Answer now" : d.done ? "Time" : "Listen to the question"), d.going ? timer() : null)];
+      return [head, card(h("div", { class: "kicker" }, "ASK, THEN START"), big(q), d.going ? timer() : null),
+        !d.going && !d.done ? h("button", { class: "primary", onclick: () => act((x) => { if (x.data.going) return; x.data.going = true; x.deadline = now() + 45000; return x; }) }, "Start 45 seconds")
+          : rubric(l, ans, (n) => act((x) => {
+            if (x.data.i !== d.i || x.turn !== ans) return;
+            rubricAward(x, ans, n, "interview answer");
+            x.deadline = null;
+            if (x.data.i < x.data.qs.length - 1) { x.data.i++; x.data.going = false; x.data.done = false; return x; }
+            x.data = { qs: shuffle(C.INTERVIEW).slice(0, 4), i: 0, going: false };
+            return endIfDone(nextTurn(x, 0));
+          }))];
     },
   },
 
   wyr: {
-    title: "Would You Rather", minutes: 6,
-    rules: ["Choose one and give two clear reasons, with an example.", "Use linking words: firstly, what's more, for instance, on the other hand.", "The listener scores it. 6 questions, taking turns."],
-    scoring: "Listener gives 0–3: a clear choice (+1), two reasons (+1), an example or a contrast (+1).",
+    title: "Would You Rather", group: "For fun", minutes: 6, why: "Quick opinions with reasons and linking words.",
+    rules: ["Choose one and give two clear reasons, with an example.", "Use linking words: firstly, what's more, for instance, on the other hand.", "The listener scores it, then swap."],
+    scoring: "+1 per criterion met: fluency, vocabulary, grammar, pronunciation.",
     start: () => ({ q: pick(C.WYR) }),
     view(l) {
       const sp = l.turn;
       return [whoTurn(l), card(h("div", { class: "kicker" }, "WOULD YOU RATHER…"), big(l.data.q + "?")),
         sp === me ? h("p", { class: "mute" }, "Answer out loud. Your partner scores it.")
-          : rateButtons(`Score ${name(sp)}'s answer`, 3, (n) => act((x) => { addPoints(x, sp, n, "answer"); x.data.q = pick(C.WYR); return endIfDone(nextTurn(x, 0)); }))];
+          : rubric(l, sp, (n) => act((x) => { if (x.turn !== sp) return; rubricAward(x, sp, n, "answer"); x.data.q = pick(C.WYR); return endIfDone(nextTurn(x, 0)); }))];
     },
   },
 
   story: {
-    title: "Story Chain", minutes: 6,
-    rules: ["Build a story together, one sentence each.", "Your sentence must use the three words you are given.", "Your partner taps the words you really used. 10 sentences."],
-    scoring: "+1 per word used (max 3), +1 bonus for using all three.",
+    title: "Story Chain", group: "For fun", minutes: 6, why: "Using new words in context and linking ideas.",
+    rules: ["Build a story together, one sentence each.", "Your sentence must use the three words you're given.", "Your partner ticks the words you really used."],
+    scoring: "+1 per word used, +1 bonus for all three.",
     start: () => ({ opener: pick(C.STORY_OPENERS), words: shuffle(C.STORY_WORDS).slice(0, 3), lines: 0 }),
     view(l) {
-      const sp = l.turn;
-      const d = l.data;
+      const sp = l.turn, d = l.data;
       if (sp === me) return [whoTurn(l), card(h("div", { class: "mute" }, d.lines === 0 ? `Story starts: “${d.opener}”` : "Continue the story with these words:"), h("div", { class: "words" }, d.words.map((w) => h("span", {}, w)))), h("p", { class: "mute" }, "Say your sentence out loud.")];
-      const used = new Set();
-      const btns = d.words.map((w) => h("button", { class: "chip", onclick: (e) => { used.has(w) ? used.delete(w) : used.add(w); e.target.classList.toggle("on"); } }, w));
-      return [whoTurn(l), card(h("div", { class: "mute" }, `${name(sp)} must use:`), h("div", { class: "row" }, btns)),
-        h("button", { class: "primary", onclick: () => act((x) => { const n = used.size; addPoints(x, sp, n + (n === 3 ? 1 : 0), `${n} words`); x.data.words = shuffle(C.STORY_WORDS).slice(0, 3); x.data.lines++; return endIfDone(nextTurn(x, 0)); }) }, "Done: these were used")];
-    },
-  },
-
-  alphabet: {
-    title: "Alphabet Conversation", minutes: 6,
-    rules: ["Have a conversation on the topic.", "Each line must start with the next letter of the alphabet (skip X).", "Your partner taps ✓ if your line worked, ✗ if it didn't."],
-    scoring: "+1 per good line. A miss gives your partner +2 and restarts from a new letter. Reaching Z: +5 each.",
-    start: () => ({ topic: pick(C.ALPHABET_TOPICS), letter: pick("ABCDEFGHIJ".split("")) }),
-    view(l) {
-      const sp = l.turn;
-      const d = l.data;
-      const nextLetter = (c) => (c === "W" ? "Y" : String.fromCharCode(c.charCodeAt(0) + 1));
-      return [h("div", { class: "kicker" }, `${sp === me ? "YOUR LINE" : name(sp).toUpperCase() + "'S LINE"}`), card(h("div", { class: "mute" }, d.topic), big(d.letter)),
-        sp === me ? h("p", { class: "mute" }, `Start your line with ${d.letter}.`)
-          : h("div", { class: "row" },
-            h("button", { class: "primary", onclick: () => act((x) => { addPoints(x, sp, 1, x.data.letter); if (x.data.letter === "Z") { addPoints(x, "A", 5, "reached Z"); addPoints(x, "B", 5, "reached Z"); x.phase = "end"; return x; } x.data.letter = nextLetter(x.data.letter); return nextTurn(x, 0); }) }, "✓ Good line"),
-            h("button", { class: "chip", onclick: () => act((x) => { addPoints(x, other(sp), 2, "missed " + x.data.letter); x.data.letter = pick("ABCDEFGH".split("")); return nextTurn(x, 0); }) }, "✗ Missed"))];
-    },
-  },
-
-  hotseat: {
-    title: "Interview Hot Seat", minutes: 8,
-    rules: ["The interviewer reads real IELTS-style questions.", "Answer each in 2–4 sentences: answer, reason, example.", "The last question is a Part 2 card: talk for up to 2 minutes.", "Then swap."],
-    scoring: "Interviewer scores each answer 0–3: fluent (+1), extended with a reason (+1), good vocabulary (+1). Part 2 counts double.",
-    start: () => ({ qs: [...shuffle(C.PART1).slice(0, 4), pick(C.PART2)], i: 0 }),
-    view(l) {
-      const answerer = l.turn;
-      const asker = other(answerer);
-      const d = l.data;
-      const q = d.qs[d.i];
-      const part2 = d.i === d.qs.length - 1;
-      const head = h("div", { class: "kicker" }, `${answerer === me ? "YOU ANSWER" : name(answerer).toUpperCase() + " ANSWERS"} · QUESTION ${d.i + 1}/${d.qs.length}`);
-      if (asker !== me) return [head, card(big(part2 ? "Part 2: listen to the card" : "Listen to the question")), h("p", { class: "mute" }, "Answer out loud.")];
-      return [head, card(h("div", { class: "kicker" }, part2 ? "READ OUT THIS CARD" : "ASK"), big(q)),
-        rateButtons(`Score the answer`, 3, (n) => act((x) => {
-          addPoints(x, answerer, part2 ? n * 2 : n, part2 ? "Part 2" : "answer");
-          if (x.data.i < x.data.qs.length - 1) { x.data.i++; return x; }
-          x.data = { qs: [...shuffle(C.PART1).slice(0, 4), pick(C.PART2)], i: 0 };
-          return endIfDone(nextTurn(x, 0));
-        }))];
-    },
-  },
-
-  synonyms: {
-    title: "Synonym Tennis", minutes: 4,
-    get rules() { return ["Take turns saying a synonym (or close meaning) for the word, then type it.", `No repeats. ${T().synonymSecs} seconds per hit.`, "Your partner can tap ✗ if a word doesn't fit."]; },
-    get scoring() { return `Each good synonym: +1. Can't answer in time or a ✗: your partner wins the point (+2) and a new word starts. First to ${T().synonymTarget}.`; },
-    start: () => ({ word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] }),
-    timeout: (l) => { addPoints(l, other(l.turn), 2, "no synonym"); l.data = { word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] }; return nextTurn(l, T().synonymSecs); },
-    view(l, mine) {
-      const d = l.data;
-      const input = h("input", { placeholder: `Another word for "${d.word}"`, autocapitalize: "off", autocomplete: "off" });
-      const send = () => {
-        const w = input.value.trim().toLowerCase();
-        if (!w || w === d.word || (d.said || []).includes(w)) return;
-        act((x) => { if (x.turn !== me) return; addPoints(x, me, 1, w); x.data.said = [...(x.data.said || []), w]; if ((x.scores[me] || 0) >= T().synonymTarget) { x.phase = "end"; return x; } return nextTurn(x, T().synonymSecs); });
-      };
-      input.addEventListener("keydown", (e) => e.key === "Enter" && send());
-      const reject = () => act((x) => {
-        // The player whose turn it is says the previous word doesn't fit: that player wins the point.
-        if (x.turn !== me || !(x.data.said || []).length) return;
-        const last = x.data.said.pop();
-        x.scores[other(me)] = (x.scores[other(me)] || 0) - 1;
-        addPoints(x, me, 2, `✗ "${last}" doesn't fit`);
-        x.data = { word: pickP(C.SYNONYM_WORDS, C.SYNONYM_WORDS_HARD), said: [] };
-        x.deadline = now() + T().synonymSecs * 1000;
-        return x;
-      });
-      return [h("div", { class: "kicker" }, mine ? "YOUR HIT" : `${name(l.turn).toUpperCase()}'S HIT`), card(big(d.word), h("div", { id: "timer", class: "timer" }), h("div", { class: "used" }, (d.said || []).join(" · "))),
-        mine ? [input, h("button", { class: "primary", onclick: send }, "Hit"), (d.said || []).length ? h("button", { class: "chip", onclick: reject }, `✗ "${d.said.at(-1)}" doesn't fit`) : null]
-          : h("p", { class: "mute" }, "Listen… then it's your hit.")];
+      return [whoTurn(l), checks(l, d.words.map((w) => [w, ""]), `Which words did ${name(sp)} use?`,
+        (n) => act((x) => { if (x.turn !== sp) return; award(x, sp, n + (n === 3 ? 1 : 0), `${n} words`, n === 3 ? true : n === 0 ? false : null); x.data.words = shuffle(C.STORY_WORDS).slice(0, 3); x.data.lines++; return endIfDone(nextTurn(x, 0)); }))];
     },
   },
 };
+// Old game names, so older history still reads well.
+const TITLES = { alphabet: "Alphabet Conversation" };
+const title = (id) => GAMES[id]?.title || TITLES[id] || id;
+// Turns per game at stage 1 (more every 3 stages). Word Chain and Synonym Tennis play to a target score.
+const BASE_ROUNDS = { jam: 4, taboo: 4, paraphrase: 8, wyr: 6, story: 10, hotseat: 2, duel: 6, repeat: 10, interview: 2 };
 
 async function newGame(id) {
   const g = GAMES[id];
-  const first = pick(["A", "B"]);
-  // Turn-based games get more rounds as the level rises; Word Chain and Synonym Tennis play to a target score.
-  const base = { jam: 4, taboo: 4, paraphrase: 8, wyr: 6, story: 10, hotseat: 2 }[id];
+  const base = BASE_ROUNDS[id];
   await set(R("live"), {
-    game: id, phase: "rules", turn: first, round: 0, maxRounds: base ? T().rounds(base) : 99, level: lvl(),
-    scores: { A: 0, B: 0 }, data: g.start(), deadline: null, startedAt: now(), log: [], by: me,
+    game: id, phase: "howto", ready: { A: false, B: false }, turn: pick(SEATS), round: 0,
+    maxRounds: base ? T().rounds(base) : 99, level: lvl(), mult: quest() === id ? 2 : 1,
+    scores: { A: 0, B: 0 }, combo: { A: 0, B: 0 }, data: g.start(), deadline: null, startedAt: now(), log: [], by: me,
+  });
+}
+/** Both tap Ready on the how-to-play screen; then a 3-2-1 and the game starts on both phones together. */
+function setReady(v) {
+  act((x) => {
+    if (x.phase !== "howto") return;
+    x.ready = { ...(x.ready || {}), [me]: v };
+    if (x.ready.A && x.ready.B) { x.phase = "count"; x.goAt = now() + 3000; }
+    return x;
   });
 }
 
 // ── Screens ───────────────────────────────────────────────────────────────
 let view = "home";
-// Redraw without losing what someone is typing (the room changes whenever the other phone does anything).
 function paint(node) {
+  // Redraw without losing what someone is typing (the room changes whenever the other phone does anything).
   const root = $("#app");
   const typed = {}; root.querySelectorAll("input[id]").forEach((i) => (typed[i.id] = i.value));
   const focus = document.activeElement?.id;
@@ -484,90 +653,166 @@ function paint(node) {
   for (const [id, v] of Object.entries(typed)) { const i = document.getElementById(id); if (i && v) i.value = v; }
   if (focus) document.getElementById(focus)?.focus();
 }
+const centerMsg = (t, sub) => h("main", { class: "center" }, h("h1", {}, t), sub ? h("p", { class: "mute" }, sub) : null);
 
 function render() {
-  if (!loaded) return paint(h("main", { class: "center" }, h("p", { class: "mute" }, "Opening your room…")));
-  if (seating) return paint(h("main", { class: "center" }, h("p", { class: "mute" }, "Joining…")));
-  if (busy) return paint(busyScreen());
-  if (!me) return paint(seatScreen());
-  if (!seated) return paint(movedScreen());
+  if (!loaded) return paint(centerMsg("Opening your room…"));
+  if (blocked) return paint(blocked.kind === "name" ? nameScreen() : blockedScreen());
+  if (!seated) return paint(centerMsg("Joining…"));
   const l = state.live;
-  if (l && view !== "history" && view !== "rewards") return paint(online(other(me)) ? gameScreen(l) : waitScreen(l));
-  if (view === "history") return paint(historyScreen());
-  if (view === "rewards") return paint(rewardsScreen());
-  paint(homeScreen());
+  if (l && !["history", "rewards", "progress", "room"].includes(view)) return paint(bothHere() ? gameScreen(l) : waitScreen(l));
+  const screens = { history: historyScreen, rewards: rewardsScreen, progress: progressScreen, room: roomScreen };
+  paint((screens[view] || homeScreen)());
 }
+const go = (v) => () => { view = v; render(); };
 
-function header(title, back) {
+function header(t, back) {
   return h("header", {},
-    back ? h("button", { class: "icon", onclick: back }, "←") : null,
-    h("div", {}, h("div", { class: "kicker" }, (state.meta?.name || "SHUBH GAMES").toUpperCase() + " 💕"), h("h1", {}, title)),
-  );
+    back ? h("button", { class: "icon", onclick: back, "aria-label": "Back" }, "←") : null,
+    h("div", {}, h("div", { class: "kicker" }, (state.meta?.name || "Shubh Games").toUpperCase()), h("h1", {}, t)));
+}
+const avatarPicker = (start, onPick) => {
+  const box = h("div", { class: "avatars" }, AVATARS.map((a) => h("button", { class: "av" + (a === start ? " on" : ""), onclick: (e) => {
+    onPick(a); box.querySelectorAll(".av").forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on");
+  } }, a)));
+  return box;
+};
+
+function landing() {
+  const open = () => {
+    const t = $("#jl").value.trim();
+    if (!/[#&]r=[a-z0-9]{8,}/i.test(t)) { $("#err").textContent = "Paste the whole link you were sent."; return; }
+    location.hash = t.slice(t.indexOf("#") + 1);
+  };
+  $("#app").replaceChildren(h("main", { class: "center" },
+    h("h1", {}, "Shubh Games"),
+    h("p", { class: "mute" }, "English speaking games for two: IELTS and TOEFL practice on a call."),
+    h("input", { id: "jl", placeholder: "Paste your room link" }),
+    h("div", { id: "err", class: "err" }),
+    h("button", { class: "primary", onclick: open }, "Open"),
+    h("a", { class: "small mute", href: "#new" }, "Set up a new room")));
 }
 
-// Who is opening this room on this phone? Only asked when the link doesn't say.
-function seatScreen() {
-  return h("main", { class: "center" }, h("h1", {}, "Who are you?"),
-    h("div", { class: "pick" }, ["A", "B"].map((k) => h("button", { class: "who", disabled: online(k), onclick: () => takeSeat(k) },
-      h("div", { class: "face" }, icon(k)), h("div", { class: "tt" }, name(k)), h("div", { class: "mute" }, online(k) ? "Open on another phone" : "That's me")))));
+function oldLinkScreen() {
+  $("#app").replaceChildren(centerMsg("This link is from the old version", "Rooms now have a password. Ask the person who invited you for the new link and the password."));
 }
 
-function busyScreen() {
-  return h("main", { class: "center" }, h("div", { class: "face" }, icon(busy)),
-    h("h1", {}, `${name(busy)} is already open on another phone`),
-    h("p", { class: "mute" }, `Only one phone can be ${name(busy)} at a time. If that other phone is yours, close the game there, or move it here.`),
-    h("button", { class: "primary", onclick: () => takeSeat(busy, true) }, "Use this phone"),
+/** Setting up a room: the host's name, the room's name and its password. Gives the host link and the guest link. */
+function setupScreen() {
+  let avatar = "👦";
+  const create = () => {
+    const hn = $("#hn").value.trim(), rn = $("#rn").value.trim() || "Learning", p1 = $("#p1").value.trim(), p2 = $("#p2").value.trim();
+    const err = $("#err");
+    if (!hn) return (err.textContent = "Add your name.");
+    if (p1.length < 6) return (err.textContent = "Use a password of at least 6 characters, with letters and numbers.");
+    if (p1 !== p2) return (err.textContent = "The two passwords don't match.");
+    const r = newCode(16), hk = newCode(24);
+    const host = `${site}#r=${r}&h=${hk}&pw=${encodeURIComponent(p1)}`;
+    $("#app").replaceChildren(h("main", {}, header("Your room is ready"),
+      card(h("div", { class: "kicker" }, "YOUR HOST LINK · KEEP IT PRIVATE"), h("p", { class: "mute" }, "This opens the room as you, the host. Bookmark it, or put it behind the button in your app. Don't send it to anyone."),
+        h("code", { class: "link" }, host), h("button", { class: "chip", onclick: () => copy(host, "Host link copied.") }, "Copy host link")),
+      card(h("div", { class: "kicker" }, "GUEST LINK · SEND THIS"), h("code", { class: "link" }, `${site}#r=${r}`), h("p", { class: "mute" }, "Tell your guest the password separately (say it on the call)."),
+        h("button", { class: "chip", onclick: () => copy(`${site}#r=${r}`, "Guest link copied.") }, "Copy guest link")),
+      h("button", { class: "primary", onclick: () => { location.hash = `r=${r}&h=${hk}&pw=${encodeURIComponent(p1)}&hn=${encodeURIComponent(hn)}&ha=${encodeURIComponent(avatar)}&rn=${encodeURIComponent(rn)}`; } }, "Open my room")));
+  };
+  $("#app").replaceChildren(h("main", {}, header("Set up a room"),
+    h("label", {}, "Your name"), h("input", { id: "hn", maxlength: 20, placeholder: "e.g. Shubham" }), avatarPicker(avatar, (a) => (avatar = a)),
+    h("label", {}, "Room name"), h("input", { id: "rn", maxlength: 30, placeholder: "Learning" }),
+    h("label", {}, "Room password"), h("input", { id: "p1", type: "password", autocomplete: "new-password", placeholder: "At least 6 characters" }),
+    h("input", { id: "p2", type: "password", autocomplete: "new-password", placeholder: "Password again" }),
+    h("p", { class: "mute small" }, "Two players per room. Your guest needs the guest link and this password."),
+    h("div", { id: "err", class: "err" }), h("button", { class: "primary", onclick: create }, "Create room")));
+}
+
+/** A host link for a room that doesn't exist yet, with no name in it: ask the host's name. */
+function hostSetupScreen() {
+  return h("main", { class: "center" }, h("h1", {}, "New room"), h("p", { class: "mute" }, "You're the host. What's your name?"),
+    h("input", { id: "hn", maxlength: 20 }), h("div", { id: "err", class: "err" }),
+    h("button", { class: "primary", onclick: () => { const v = $("#hn").value.trim(); if (!v) return; params.set("hn", v); location.hash = params.toString(); } }, "Create room"));
+}
+
+function passwordScreen(error = "") {
+  const submit = () => { const v = $("#pw").value.trim(); if (!v) return; password = v; openRoom(); };
+  const input = h("input", { id: "pw", type: "password", autocomplete: "current-password", placeholder: "Room password" });
+  input.addEventListener("keydown", (e) => e.key === "Enter" && submit());
+  return h("main", { class: "center" }, h("h1", {}, "This room is locked"), h("p", { class: "mute" }, "Enter the password the host told you."),
+    input, h("div", { class: "err" }, error), h("button", { class: "primary", onclick: submit }, "Unlock"));
+}
+
+/** The guest's first time in the room (or on a new phone): their name and a face. */
+let guestAvatar = null;
+function nameScreen() {
+  guestAvatar ||= state.players?.B?.icon || "👧";
+  const hostName = name("A");
+  const join = () => {
+    const n = $("#gn").value.trim().slice(0, 20);
+    if (!n) return ($("#err").textContent = "Add your name.");
+    if (n.toLowerCase() === hostName.toLowerCase()) return ($("#err").textContent = `${hostName} is the host of this room. This seat is for the other player.`);
+    claimSeat(false, { name: n, icon: guestAvatar });
+  };
+  return h("main", { class: "center" }, h("h1", {}, `Join ${state.meta?.name || "the room"}`),
+    h("p", { class: "mute" }, `${icon("A")} ${hostName} is the host. What's your name?`),
+    h("input", { id: "gn", maxlength: 20, value: state.players?.B?.name || "" }), avatarPicker(guestAvatar, (a) => (guestAvatar = a)), h("div", { id: "err", class: "err" }),
+    h("button", { class: "primary", onclick: join }, "Join"));
+}
+
+function blockedScreen() {
+  const k = blocked.kind;
+  if (k === "same") return centerMsg(`This phone is already ${name(other(me))}`, `${name(other(me))} plays from this phone, so it can't take the other seat too. The other player needs their own phone and their own link.`);
+  if (k === "full") return centerMsg("This room is full", `It's a room for two, and both seats are taken. If you're ${name("B")} on a new phone, ask ${name("A")} to tap “Let ${name("B")} switch phone” in Room settings, then open this link again.`);
+  const again = h("button", { class: "primary", onclick: () => { blocked = null; claimSeat(true); } }, "Use this phone");
+  if (k === "moved") return h("main", { class: "center" }, h("h1", {}, "Opened on another phone"), h("p", { class: "mute" }, `${name(me)} is now playing on another phone or tab.`),
+    me === "A" ? again : h("p", { class: "mute" }, `To play here again, ask ${name("A")} to let you switch phone.`));
+  return h("main", { class: "center" }, h("h1", {}, `${name(me)} is open on another phone`),
+    h("p", { class: "mute" }, "Only one phone can hold your seat. Close it there, or move it here."), again,
     h("button", { class: "chip", onclick: () => location.reload() }, "Try again"));
-}
-
-function movedScreen() {
-  return h("main", { class: "center" }, h("div", { class: "face" }, icon(me)),
-    h("h1", {}, "Opened on another phone"),
-    h("p", { class: "mute" }, `${name(me)} is now playing on another phone or tab.`),
-    h("button", { class: "primary", onclick: () => takeSeat(me, true) }, "Use this phone instead"));
 }
 
 /** A game is on but the other player dropped out: wait for them (timers are paused). */
 function waitScreen(l) {
   const o = other(me);
-  return h("main", { class: "center" }, header(GAMES[l.game]?.title || "Game"),
-    h("div", { class: "face pulse" }, icon(o)),
-    h("h1", {}, `Waiting for ${name(o)}…`),
-    h("p", { class: "mute" }, `${name(o)} went offline. The game is paused and carries on when ${o === "B" ? "she" : "he"} is back.`),
-    h("button", { class: "chip", onclick: share }, `Send ${name(o)} the link`));
+  return h("main", { class: "center" }, header(title(l.game)),
+    h("div", { class: "face pulse" }, icon(o)), h("h1", {}, `Waiting for ${name(o)}…`),
+    h("p", { class: "mute" }, `${name(o)} went offline. The game is paused and carries on when they're back.`),
+    isHost() ? h("button", { class: "chip", onclick: shareGuest }, `Send ${name(o)} the link`) : null);
+}
+
+const pct = (b) => (b.to ? Math.round(((b.xp - b.from) / (b.to - b.from)) * 100) : 100);
+function avatarBlock(p) {
+  const b = P.band(P.personalXp(state.history, p)), r = P.record(state.history, p);
+  return h("div", { class: "player" + (p === me ? " me" : "") },
+    h("div", { class: "dot " + (online(p) ? "on" : "") }),
+    h("div", { class: "face sm" }, icon(p)),
+    h("div", { class: "pname" }, p === me ? `${name(p)} (you)` : name(p)),
+    h("div", { class: "bandtag" }, `Band ${b.band}`),
+    h("div", { class: "bar thin" }, h("div", { style: `width:${pct(b)}%` })),
+    h("div", { class: "mute small" }, `${state.totals?.[p] || 0} pts${r.run >= 2 ? ` · ${r.run} wins in a row` : ""}`));
 }
 
 function scoreboard() {
-  const t = state.totals || {};
-  const p = (k) => h("div", { class: "player" + (k === me ? " me" : "") },
-    h("div", { class: "dot " + (online(k) ? "on" : "") }), h("div", { class: "pname" }, `${icon(k)} ${name(k)}${(t[k] || 0) > (t[other(k)] || 0) ? " 👑" : ""}`), h("div", { class: "pts" }, t[k] || 0), h("div", { class: "mute" }, "points"));
   const st = streakNow();
-  return h("div", { class: "board" }, p("A"),
-    h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute" }, "day streak"),
+  return h("div", { class: "board" }, avatarBlock("A"),
+    h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute small" }, "day streak"),
       h("div", { class: "freezes" + (st.freezes ? "" : " none"), title: "Streak freezes: a missed day uses one" }, `❄️ ×${st.freezes}`)),
-    p("B"));
+    avatarBlock("B"));
 }
 
-/** Pair level: XP from all the points you've scored together. */
-function levelBar() {
+/** The pair's shared stage: everyone's points carry you forward, and each stage makes the games harder. */
+function stageBar() {
   const x = S.xp(state.history), l = S.level(x);
   const lo = S.xpFor(l), hi = S.xpFor(l + 1), top = l >= S.MAX_LEVEL;
   const t = T();
   return h("div", { class: "level" },
-    h("div", { class: "row spread" }, h("b", {}, `Level ${l}`), h("span", { class: "mute" }, top ? `${x} XP · top level` : `${x - lo} / ${hi - lo} XP to level ${l + 1}`)),
+    h("div", { class: "row spread" }, h("b", {}, `Stage ${l} · ${P.STAGES[l]}`), h("span", { class: "mute small" }, top ? `${x} XP · final stage` : `${x - lo} / ${hi - lo} XP to stage ${l + 1}`)),
     h("div", { class: "bar" }, h("div", { style: `width:${top ? 100 : Math.round(((x - lo) / (hi - lo)) * 100)}%` })),
     h("div", { class: "mute small" }, `Word Chain ${t.chainSecs}s · Synonym Tennis ${t.synonymSecs}s${t.hard ? " · harder prompts" : ""}${l > 3 ? " · more rounds" : ""}`));
 }
 
-/** One line that says what to do today for the streak. */
 function nudge() {
-  const st = streakNow();
-  const msgs = [];
+  const st = streakNow(), msgs = [];
   if (!st.playedToday && st.streak > 0) msgs.push(`Play today to keep your ${st.streak}-day streak${st.freezes ? " (or a freeze will cover today)" : ""}.`);
   else if (!st.playedToday) msgs.push("Finish a game together today to start a streak.");
   if (st.toFreeze > 0 && st.toFreeze <= 3 && st.streak > 0) msgs.push(`${st.toFreeze} more day${st.toFreeze > 1 ? "s" : ""} to earn a freeze ❄️`);
-  const usedLately = Object.keys(st.used).filter((d) => d >= S.addDays(today(), -3)).sort().at(-1);
-  if (usedLately) msgs.push(`A freeze saved your streak on ${new Date(usedLately + "T12:00").toLocaleDateString("en", { weekday: "long" })}.`);
   return msgs.length ? h("div", { class: "nudge" }, msgs.map((m) => h("div", {}, m))) : null;
 }
 
@@ -577,91 +822,160 @@ function ago(ts) {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 }
 
-/** The waiting area: both of you online, both tap Ready, then the games open. */
 function lobby() {
   const o = other(me);
-  const seat = (k) => h("div", { class: "seat" + (online(k) ? " on" : "") + (ready(k) ? " ready" : "") + (k === me ? " me" : "") },
-    h("div", { class: "face" + (online(k) && !ready(k) ? " pulse" : "") }, icon(k)),
-    h("div", { class: "tt" }, k === me ? `${name(k)} (you)` : name(k)),
-    h("div", { class: "mute" }, ready(k) ? "Ready ✓" : online(k) ? "Online" : `Offline · ${ago(state.players?.[k]?.seen)}`));
-  let action;
-  if (!online(o)) action = [h("p", { class: "mute" }, `Waiting for ${name(o)} to come online… 💭 Games start when you're both here.`),
-    h("button", { class: "chip", onclick: share }, `Send ${name(o)} the link`)];
-  else if (!ready(me)) action = h("button", { class: "primary big-btn", onclick: () => update(R(`players/${me}`), { ready: true }) }, "I'm ready ✋");
-  else if (!ready(o)) action = [h("p", { class: "mute" }, `You're ready. Waiting for ${name(o)} to tap Ready…`),
-    h("button", { class: "chip", onclick: () => update(R(`players/${me}`), { ready: false }) }, "Not ready yet")];
-  else action = h("p", { class: "go" }, "You're both ready. Pick a game and may the best one win! 🏆");
-  return card(h("div", { class: "kicker" }, "WAITING AREA"),
-    h("div", { class: "lobby" }, seat("A"), h("div", { class: "vs" + (online("A") && online("B") ? " beat" : "") }, online("A") && online("B") ? "💞" : "🤍"), seat("B")), action);
+  const has = (k) => !!state.players?.[k]?.name;
+  const seat = (k) => h("div", { class: "seat" + (online(k) ? " on" : "") + (k === me ? " me" : "") },
+    h("div", { class: "face" }, has(k) ? icon(k) : "·"),
+    h("div", { class: "tt" }, has(k) ? (k === me ? `${name(k)} (you)` : name(k)) : "Empty seat"),
+    h("div", { class: "mute small" }, online(k) ? "Here" : has(k) ? `Away · ${ago(state.players?.[k]?.seen)}` : "Waiting for the guest"));
+  const note = bothHere() ? h("p", { class: "go" }, "You're both here. Pick a game.")
+    : [h("p", { class: "mute" }, `Waiting for ${has(o) ? name(o) : "your guest"}… Games open when you're both here.`),
+      isHost() ? h("button", { class: "chip", onclick: shareGuest }, "Send the guest link") : null];
+  return card(h("div", { class: "lobby" }, seat("A"), h("div", { class: "vs" }, "vs"), seat("B")), note);
 }
 
 function homeScreen() {
-  const go = bothReady();
+  const open = bothHere();
+  const best = P.bests(state.history);
+  const q = quest();
   const week = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
-  return h("main", {}, header("Play together"), lobby(), scoreboard(), nudge(), levelBar(),
+  const groups = [...new Set(Object.values(GAMES).map((g) => g.group))];
+  return h("main", {}, header("Play together"), lobby(), scoreboard(), nudge(),
+    h("div", { class: "quest" }, h("span", { class: "qi" }, "⚔️"), h("div", {}, h("b", {}, `Today's quest: ${title(q)}`), h("div", { class: "mute small" }, "Double XP for this game today."))),
+    stageBar(),
     h("div", { class: "week" }, week.map((d) => { const k = d.toLocaleDateString("en-CA"); return h("div", { class: "day" + (state.days?.[k] ? " done" : streakNow().used[k] ? " frozen" : "") }, h("div", { class: "mute" }, d.toLocaleDateString("en", { weekday: "narrow" })), h("div", {}, d.getDate())); })),
-    h("div", { class: "kicker" }, go ? "GAMES" : "GAMES · OPEN WHEN YOU'RE BOTH READY"),
-    h("div", { class: "grid" + (go ? "" : " locked") }, Object.entries(GAMES).map(([id, g]) => h("button", { class: "tile", disabled: !go, onclick: () => newGame(id) }, h("div", { class: "tt" }, g.title), h("div", { class: "mute" }, `~${g.minutes} min`)))),
+    groups.map((gr) => [h("div", { class: "kicker" }, gr),
+      h("div", { class: "grid" + (open ? "" : " locked") }, Object.entries(GAMES).filter(([, g]) => g.group === gr).map(([id, g]) => h("button", { class: "tile" + (id === q ? " quest-tile" : ""), disabled: !open, onclick: () => newGame(id) },
+        h("div", { class: "tt" }, g.title), h("div", { class: "mute small" }, `~${g.minutes} min${id === q ? " · ⚔️ 2× XP" : ""}`), best[id] ? h("div", { class: "mute small" }, `🏆 ${best[id].score} · ${name(best[id].by)}`) : null)))]),
     h("div", { class: "row" },
-      h("button", { class: "chip", onclick: () => { view = "history"; render(); } }, "History"),
-      h("button", { class: "chip", onclick: () => { view = "rewards"; render(); } }, "Rewards"),
-      h("button", { class: "chip", onclick: share }, `${name(other(me))}'s link`)),
-  );
+      h("button", { class: "chip", onclick: go("progress") }, "Progress & badges"),
+      h("button", { class: "chip", onclick: go("history") }, "History"),
+      h("button", { class: "chip", onclick: go("rewards") }, "Rewards"),
+      isHost() ? h("button", { class: "chip", onclick: go("room") }, "Room settings") : null));
+}
+
+/** How to play, the record to beat, and a Ready button for each player. The game starts only when both are ready. */
+function howtoScreen(l) {
+  const g = GAMES[l.game];
+  const best = P.bests(state.history)[l.game];
+  const playedBefore = Object.values(state.history || {}).some((x) => x.game === l.game);
+  const rd = l.ready || {};
+  const seat = (k) => h("div", { class: "rdy" + (rd[k] ? " on" : "") }, h("span", {}, `${icon(k)} ${name(k)}`), h("span", {}, rd[k] ? "Ready ✓" : "Reading…"));
+  return h("main", {}, header(g.title),
+    !playedBefore ? h("div", { class: "nudge" }, "First time playing this here. Read how it works, then both tap Ready.") : null,
+    card(h("div", { class: "kicker" }, "HOW TO PLAY"), h("ul", {}, g.rules.map((r) => h("li", {}, r))),
+      h("div", { class: "kicker" }, "POINTS"), h("p", {}, g.scoring),
+      h("div", { class: "kicker" }, "WHY IT HELPS"), h("p", { class: "mute" }, g.why)),
+    h("div", { class: "row spread" }, h("span", { class: "mute" }, best ? `🏆 Record: ${best.score} by ${name(best.by)}` : "No record yet: set one!"), l.mult > 1 ? h("span", { class: "quest-tag" }, "⚔️ 2× XP today") : null),
+    h("p", { class: "mute" }, `${l.turn === me ? "You go" : name(l.turn) + " goes"} first.`),
+    h("div", { class: "rdys" }, seat("A"), seat("B")),
+    rd[me] ? h("button", { class: "chip", onclick: () => setReady(false) }, "Not ready yet") : h("button", { class: "primary big-btn", onclick: () => setReady(true) }, "I'm ready"),
+    h("button", { class: "chip", onclick: () => set(R("live"), null) }, "Choose another game"));
 }
 
 function gameScreen(l) {
   const g = GAMES[l.game];
-  const mine = l.turn === me;
-  const quit = h("button", { class: "chip", onclick: () => { if (confirm("End this game now? Points so far are kept.")) act((x) => { x.phase = "end"; return x; }); } }, "End game");
-  const sc = h("div", { class: "mini" }, h("span", { class: me === "A" ? "me" : "" }, `${name("A")} ${l.scores?.A || 0}`), h("span", { class: me === "B" ? "me" : "" }, `${name("B")} ${l.scores?.B || 0}`));
-  if (l.phase === "rules") return h("main", {}, header(g.title), card(h("div", { class: "kicker" }, "RULES"), h("ul", {}, g.rules.map((r) => h("li", {}, r))), h("div", { class: "kicker" }, "POINTS"), h("p", {}, g.scoring)),
-    h("p", { class: "mute" }, `${name(l.turn)} goes first.`), h("button", { class: "primary", onclick: () => act((x) => { x.phase = "play"; if (GAMES[x.game].timeout && ["chain", "synonyms"].includes(x.game)) x.deadline = now() + (x.game === "chain" ? T().chainSecs : T().synonymSecs) * 1000; return x; }) }, "Start"), quit);
-  if (l.phase === "end") {
-    if (!l.saved) finishGame();
-    const a = l.scores.A || 0, b = l.scores.B || 0;
-    const win = a > b ? "A" : "B";
-    const w = a === b ? "A draw! Perfect match 💞" : `${icon(win)} ${name(win)} wins! 🏆`;
-    const tease = a === b ? "" : win === me ? `Be nice to ${name(other(me))}… or not 😉` : `Rematch? Show ${name(win)} 💪`;
-    return h("main", {}, header(g.title), card(big(w), tease ? h("p", { class: "mute" }, tease) : null, sc), h("button", { class: "primary", onclick: async () => { await finishGame(); await set(R("live"), null); } }, "Back to games"));
-  }
-  return h("main", {}, header(g.title), sc, ...[g.view(l, mine)].flat(2).filter(Boolean),
-    h("details", {}, h("summary", {}, "Rules & log"), h("ul", {}, g.rules.map((r) => h("li", {}, r))), h("p", { class: "mute" }, g.scoring), h("div", { class: "log" }, (l.log || []).slice().reverse().map((x) => h("div", {}, x)))), quit);
+  if (!g) return h("main", {}, header("Game"), h("button", { class: "primary", onclick: () => set(R("live"), null) }, "Back to games"));
+  if (l.phase === "howto") return howtoScreen(l);
+  if (l.phase === "count") return h("main", { class: "center" }, h("div", { class: "kicker" }, g.title), h("div", { id: "count", class: "count" }, Math.max(1, Math.ceil((l.goAt - now()) / 1000))), h("p", { class: "mute" }, `${l.turn === me ? "You go" : name(l.turn) + " goes"} first`));
+  const sc = h("div", { class: "mini" }, SEATS.map((p) => h("span", { class: p === me ? "me" : "" }, `${name(p)} ${l.scores?.[p] || 0}${(l.combo?.[p] || 0) >= 3 ? ` 🔥×${l.combo[p]}` : ""}`)));
+  if (l.phase === "end") return endScreen(l, g, sc);
+  // Ending early needs both: one asks, the other agrees. An early end has no winner and sets no record.
+  const ask = l.endAsk;
+  const endBar = ask && ask !== me
+    ? card(h("b", {}, `${name(ask)} wants to end this game.`), h("p", { class: "mute small" }, "It would end with no winner and no record. Points so far still count toward XP."),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act((x) => { if (!x.endAsk) return; x.phase = "end"; x.early = true; x.deadline = null; return x; }) }, "End it"),
+        h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = null; return x; }) }, "Keep playing")))
+    : ask === me ? h("div", { class: "row" }, h("span", { class: "mute" }, `Asked ${name(other(me))} to end the game…`), h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = null; return x; }) }, "Cancel"))
+      : h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = me; return x; }) }, "Ask to end game");
+  return h("main", {}, header(g.title), sc, ...[g.view(l, l.turn === me)].flat(3).filter(Boolean),
+    h("details", {}, h("summary", {}, "Rules & log"), h("ul", {}, g.rules.map((r) => h("li", {}, r))), h("p", { class: "mute" }, g.scoring), h("div", { class: "log" }, (l.log || []).slice().reverse().map((x) => h("div", {}, x)))), endBar);
+}
+
+function endScreen(l, g, sc) {
+  if (!l.saved) finishGame();
+  const a = l.scores.A || 0, b = l.scores.B || 0;
+  // The record to beat comes from games finished before this one.
+  const earlier = Object.fromEntries(Object.entries(state.history || {}).filter(([, x]) => (x.at || 0) < (l.playAt || l.startedAt)));
+  const before = P.bests(earlier)[l.game];
+  const top = Math.max(a, b), topBy = a >= b ? "A" : "B";
+  const newRecord = !l.early && top > 0 && top > (before?.score || 0);
+  const head = l.early ? "Ended early: no winner this time" : a === b ? "A draw!" : `${icon(a > b ? "A" : "B")} ${name(a > b ? "A" : "B")} wins! 🏆`;
+  const mine = Math.max(0, l.scores[me] || 0) * (l.mult || 1) + (!l.early && (l.scores[me] || 0) > (l.scores[other(me)] || 0) ? P.WIN_XP : 0);
+  return h("main", {}, header(g.title), card(big(head), sc,
+    newRecord ? h("p", { class: "go" }, `🏆 New record: ${top} by ${name(topBy)}!`) : null,
+    h("p", { class: "mute" }, `+${mine} XP for you${l.mult > 1 ? " (today's quest: 2×)" : ""}`)),
+    h("button", { class: "primary", onclick: async () => { await finishGame(); await set(R("live"), null); } }, "Back to games"));
+}
+
+function progressScreen() {
+  const best = P.bests(state.history);
+  const person = (p) => {
+    const b = P.band(P.personalXp(state.history, p)), r = P.record(state.history, p);
+    return card(h("div", { class: "row spread" }, h("b", {}, `${icon(p)} ${name(p)}`), h("span", { class: "bandtag" }, `Band ${b.band}`)),
+      h("div", { class: "bar" }, h("div", { style: `width:${pct(b)}%` })),
+      h("div", { class: "mute small" }, b.to ? `${b.xp} XP · ${b.to - b.xp} to the next band` : `${b.xp} XP · top band`),
+      h("div", { class: "mute small" }, `${r.wins} wins · ${r.losses} losses · ${r.draws} draws · best run ${r.best}`),
+      h("div", { class: "badges" }, P.badges(state.history, p).map((x) => h("div", { class: "badge" + (x.got ? " got" : ""), title: x.hint }, h("span", { class: "bi" }, x.icon), h("div", {}, x.name), h("div", { class: "mute small" }, x.got ? "Earned" : x.hint)))));
+  };
+  return h("main", {}, header("Progress", go("home")), stageBar(), person("A"), person("B"),
+    card(h("div", { class: "kicker" }, "RECORDS · THEY ONLY GO UP"),
+      Object.keys(GAMES).map((id) => h("div", { class: "row spread" }, h("span", {}, title(id)), h("span", { class: "mute" }, best[id] ? `${best[id].score} · ${name(best[id].by)} · ${best[id].day}` : "—")))),
+    h("p", { class: "mute small" }, "Personal XP: your points in each game (double on the quest game) plus 10 per win. Bands, records and badges are worked out from finished games, so nobody can change them."));
 }
 
 function historyScreen() {
   const items = Object.values(state.history || {}).sort((a, b) => (b.at || 0) - (a.at || 0));
-  return h("main", {}, header("History", () => { view = "home"; render(); }), scoreboard(),
-    items.length ? items.map((it) => card(h("div", { class: "row spread" }, h("b", {}, GAMES[it.game]?.title || it.game), h("span", { class: "mute" }, it.day || "")),
-      h("div", { class: "mini" }, h("span", {}, `${name("A")} ${it.scores?.A || 0}`), h("span", {}, `${name("B")} ${it.scores?.B || 0}`), h("span", { class: "mute" }, `${Math.round((it.secs || 0) / 60)} min`))))
+  return h("main", {}, header("History", go("home")),
+    items.length ? items.map((it) => card(h("div", { class: "row spread" }, h("b", {}, title(it.game)), h("span", { class: "mute" }, `${it.day || ""}${it.early ? " · ended early" : ""}`)),
+      h("div", { class: "mini" }, SEATS.map((p) => h("span", {}, `${name(p)} ${it.scores?.[p] || 0}`)), h("span", { class: "mute" }, `${Math.round((it.secs || 0) / 60)} min`))))
       : h("p", { class: "mute" }, "No games yet."));
 }
 
 function rewardsScreen() {
-  const t = state.totals || {};
   const shop = Object.entries(state.shop || {});
   const kudos = Object.values(state.kudos || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 20);
   const redeemed = Object.values(state.redeemed || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 10);
   const givenToday = Object.values(state.kudos || {}).filter((k) => k.from === me && k.day === today()).length;
-  return h("main", {}, header("Rewards", () => { view = "home"; render(); }), scoreboard(),
-    card(h("div", { class: "kicker" }, `SEND ${name(other(me)).toUpperCase()} A ❤️ (+2 POINTS) · ${3 - givenToday} LEFT TODAY`),
-      h("div", { class: "row" }, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase 😘" }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
-        const note = $("#kd").value.trim().slice(0, 80); if (!note) return;
-        await push(R("kudos"), { from: me, to: other(me), note, at: serverTimestamp(), day: today() });
-        await runTransaction(R(`totals/${other(me)}`), (v) => (v || 0) + 2);
-      } }, "Send ❤️")),
-      kudos.map((k) => h("div", { class: "mute" }, `❤️ ${name(k.from)} → ${name(k.to)}: ${k.note}`))),
-    card(h("div", { class: "kicker" }, "REWARD SHOP · SPEND YOUR POINTS"),
-      shop.length ? shop.map(([id, s]) => h("div", { class: "row spread" }, h("span", {}, `${s.name}`), h("button", { class: "chip", disabled: (t[me] || 0) < s.price, onclick: async () => {
-        if (!confirm(`Redeem "${s.name}" for ${s.price} points?`)) return;
-        const r = await runTransaction(R(`totals/${me}`), (v) => ((v || 0) >= s.price ? (v || 0) - s.price : undefined));
+  return h("main", {}, header("Rewards", go("home")),
+    h("div", { class: "row spread" }, SEATS.map((p) => h("span", {}, `${icon(p)} ${name(p)}: 🪙 ${coins(p)}`))),
+    h("p", { class: "mute small" }, "Every point you score is also a coin to spend here. Spending coins never lowers your points, band or records."),
+    card(h("div", { class: "kicker" }, "REWARD SHOP"),
+      shop.length ? shop.map(([, s]) => h("div", { class: "row spread" }, h("span", {}, s.name), h("button", { class: "chip", disabled: coins(me) < s.price, onclick: async () => {
+        if (!confirm(`Spend ${s.price} coins on "${s.name}"?`)) return;
+        const r = await runTransaction(R(`spent/${me}`), (v) => ((state.totals?.[me] || 0) - (v || 0) >= s.price ? (v || 0) + s.price : undefined));
         if (r.committed) push(R("redeemed"), { by: me, name: s.name, price: s.price, at: serverTimestamp(), day: today() });
-      } }, `${s.price} pts`))) : h("p", { class: "mute" }, "Add rewards you'd both like, e.g. “Loser picks the next film” or “Winner chooses the call topic”."),
-      h("div", { class: "row" }, h("input", { id: "rw", placeholder: "New reward" }), h("input", { id: "rp", placeholder: "Points", inputmode: "numeric", style: "max-width:90px" }),
-        h("button", { class: "chip", onclick: () => { const n = $("#rw").value.trim(); const p = parseInt($("#rp").value, 10); if (n && p > 0) push(R("shop"), { name: n.slice(0, 60), price: p, by: me }); } }, "Add"))),
+      } }, `🪙 ${s.price}`))) : h("p", { class: "mute" }, "Add rewards you'd both like, e.g. “Loser picks the next film” or “Winner chooses the call topic”."),
+      h("div", { class: "row" }, h("input", { id: "rw", placeholder: "New reward", maxlength: 60 }), h("input", { id: "rp", placeholder: "Coins", inputmode: "numeric", style: "max-width:90px" }),
+        h("button", { class: "chip", onclick: () => { const n = $("#rw").value.trim(); const p = parseInt($("#rp").value, 10); if (n && p > 0) push(R("shop"), { name: n.slice(0, 60), price: Math.min(p, 9999), by: me }); } }, "Add"))),
     redeemed.length ? card(h("div", { class: "kicker" }, "REDEEMED"), redeemed.map((r) => h("div", { class: "mute" }, `${name(r.by)} · ${r.name} (${r.price}) · ${r.day}`))) : null,
-  );
+    card(h("div", { class: "kicker" }, `SEND ${name(other(me)).toUpperCase()} A ❤️ · ${Math.max(0, 3 - givenToday)} LEFT TODAY`),
+      h("div", { class: "row" }, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase", maxlength: 80 }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
+        const note = $("#kd").value.trim().slice(0, 80); if (!note) return;
+        $("#kd").value = "";
+        await push(R("kudos"), { from: me, to: other(me), note, at: serverTimestamp(), day: today() });
+      } }, "Send ❤️")),
+      kudos.map((k) => h("div", { class: "mute" }, `❤️ ${name(k.from)} → ${name(k.to)}: ${k.note}`))));
+}
+
+/** Host only: the links, and letting the guest move to a new phone. Nothing here touches scores. */
+function roomScreen() {
+  const g = state.players?.B;
+  return h("main", {}, header("Room settings", go("home")),
+    card(h("div", { class: "kicker" }, "GUEST LINK"), h("code", { class: "link" }, guestLink()), h("p", { class: "mute small" }, "Your guest also needs the room password. Tell them separately."),
+      h("button", { class: "chip", onclick: shareGuest }, "Share guest link")),
+    card(h("div", { class: "kicker" }, "YOUR HOST LINK · PRIVATE"), h("p", { class: "mute small" }, "Opens the room as you, on any phone. This is what your app's button should open."),
+      h("button", { class: "chip", onclick: () => copy(hostLink(), "Host link copied. Keep it private.") }, "Copy host link")),
+    card(h("div", { class: "kicker" }, "GUEST SEAT"),
+      h("p", {}, g?.name ? `${icon("B")} ${g.name} holds the guest seat on their phone.` : "Nobody has joined yet."),
+      state.meta?.guestOpen ? h("p", { class: "mute" }, "The guest seat is open: the next phone that opens the guest link with the password takes it.")
+        : g?.name ? h("button", { class: "chip", onclick: () => { if (confirm(`Let ${g.name} join from a new phone? The next phone to open the guest link with the password takes the guest seat.`)) update(R("meta"), { guestOpen: true }); } }, `Let ${g.name} switch phone`) : null),
+    h("p", { class: "mute small" }, "Rooms hold two players for now. Group rooms are planned."));
 }
 
 // Start only after everything above exists.
-if (!room || room.length < 24) landing();
-else start();
+if (location.hash === "#new") setupScreen();
+else if (params.get("room")) oldLinkScreen();
+else if (!roomId) landing();
+else openRoom();

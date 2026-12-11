@@ -1,4 +1,4 @@
-// Run with: node --test tests/
+// Run with: node --test tests/*.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { settle, status, addDays, xp, level, xpFor, tuning } from "../streak.js";

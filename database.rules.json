@@ -1,0 +1,57 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "$room": {
+        ".read": "$room.length === 64",
+        "meta": {
+          ".write": "$room.length === 64 && !data.exists()",
+          ".validate": "newData.hasChildren(['hostKeyHash', 'mode', 'seats', 'createdAt']) && newData.child('hostKeyHash').isString() && newData.child('hostKeyHash').val().length === 64 && newData.child('mode').val() === 'duo' && newData.child('seats').val() === 2",
+          "guestOpen": {
+            ".write": "data.parent().exists()",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "players": {
+          "$seat": {
+            ".write": "data.parent().parent().child('meta').exists() && newData.exists() && ($seat === 'A' || $seat === 'B')",
+            "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 20" },
+            "icon": { ".validate": "newData.isString() && newData.val().length <= 8" }
+          }
+        },
+        "history": {
+          "$id": {
+            ".write": "data.parent().parent().child('meta').exists() && !data.exists() && newData.exists()",
+            ".validate": "newData.hasChildren(['game', 'scores', 'at']) && newData.child('game').isString() && newData.child('at').val() <= now",
+            "scores": {
+              "A": { ".validate": "newData.isNumber() && newData.val() >= -50 && newData.val() <= 300" },
+              "B": { ".validate": "newData.isNumber() && newData.val() >= -50 && newData.val() <= 300" }
+            }
+          }
+        },
+        "totals": {
+          ".write": "data.parent().child('meta').exists() && newData.exists() && (!data.child('A').exists() || newData.child('A').exists()) && (!data.child('B').exists() || newData.child('B').exists())",
+          "$p": { ".validate": "($p === 'A' || $p === 'B') && newData.isNumber() && (!data.exists() || (newData.val() >= data.val() && newData.val() <= data.val() + 300))" }
+        },
+        "days": {
+          "$day": {
+            ".write": "data.parent().parent().child('meta').exists() && newData.exists()",
+            ".validate": "newData.child('games').isNumber() && (!data.exists() || newData.child('games').val() >= data.child('games').val())"
+          }
+        },
+        "freezes": { ".write": "data.parent().child('meta').exists() && newData.exists()" },
+        "spent": {
+          "$p": {
+            ".write": "data.parent().parent().child('meta').exists() && newData.exists()",
+            ".validate": "newData.isNumber() && (!data.exists() || newData.val() >= data.val()) && newData.val() <= data.parent().parent().child('totals').child($p).val()"
+          }
+        },
+        "live": { ".write": "data.parent().child('meta').exists()" },
+        "shop": { "$id": { ".write": "data.parent().parent().child('meta').exists()" } },
+        "redeemed": { "$id": { ".write": "data.parent().parent().child('meta').exists() && !data.exists()" } },
+        "kudos": { "$id": { ".write": "data.parent().parent().child('meta').exists() && !data.exists()" } }
+      }
+    }
+  }
+}
