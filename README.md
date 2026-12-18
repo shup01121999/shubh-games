@@ -6,7 +6,10 @@ game live. Site: https://shup01121999.github.io/shubh-games/
 ## Rooms, links and the password
 - **A room holds two players.** Seat A is the host (the room's owner), seat B is the guest. Players type their own
   names; nothing is hardcoded.
-- **Set up a room** at `…/shubh-games/#new`: your name, a face, the room's name and a password. You get two links:
+- **Only the owner makes and deletes rooms**, from his own app. The app's host link carries an owner key (`&o=`) that
+  the database rules check (`own/<room>`, never readable); the real key is only in the owner's private copy of the rules.
+  Deleting: the app opens the host link with `&del=1&o=…`. Many rooms can exist at once; each has its own id and password.
+- **Room links:**
   - **Host link** (private, yours): `#r=<roomId>&h=<hostKey>&pw=<password>`. Bookmark it, or put it behind a button
     in your own app. On the first open it can also carry `&hn=<your name>&ha=<emoji>&rn=<room name>`, which creates
     the room if it doesn't exist yet.
@@ -19,7 +22,9 @@ game live. Site: https://shup01121999.github.io/shubh-games/
   "Let <guest> switch phone" in Room settings.
 - **You can't play yourself by mistake.** Opening the guest link on the host's phone opens the room as the host. One
   phone can't hold both seats, and the guest can't take the host's name.
-- **Group rooms are planned, not built.** The room stores `meta.mode = "duo"` and `meta.seats = 2` for that.
+- **Group rooms:** `&seats=5` on the first host link makes a five-seat room (`mode = "group"`, seats A to E). Guests
+  take the first free seat; the host can free a seat. Group games: Book Role-play and Group Discussion (they work in
+  duo rooms too). A group game is for whoever is here when it starts; the next player marks the speaker.
 
 ## Fair play
 - Every game opens on a **How to play** screen (rules, points, why it helps, the record to beat). It starts only when

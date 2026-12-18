@@ -90,7 +90,7 @@ export const MAX_LEVEL = 10;
 
 /** XP = all points ever scored in games, doubled on the day's quest game (spending coins in the shop doesn't lower it). */
 export function xp(history) {
-  return Object.values(history || {}).reduce((n, g) => n + (Math.max(0, g?.scores?.A || 0) + Math.max(0, g?.scores?.B || 0)) * (g?.mult || 1), 0);
+  return Object.values(history || {}).reduce((n, g) => n + Object.values(g?.scores || {}).reduce((t, v) => t + Math.max(0, v || 0), 0) * (g?.mult || 1), 0);
 }
 
 export function level(xpTotal) {

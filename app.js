@@ -13,6 +13,7 @@ import {
 import * as C from "./content.js";
 import * as S from "./streak.js";
 import * as P from "./progress.js";
+import { SCENES, ROLE_RUBRIC } from "./roleplay.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyA3ZDbYQ7t4VWHSq51FejDMAYDGXKUIkv8",
@@ -40,7 +41,12 @@ const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const shuffle = (a) => a.map((x) => [Math.random(), x]).sort((p, q) => p[0] - q[0]).map((x) => x[1]);
 const today = () => new Date().toLocaleDateString("en-CA");
 const other = (p) => (p === "A" ? "B" : "A");
-const SEATS = ["A", "B"]; // a duo room; group rooms (more seats) are planned, not built yet
+// A room is a duo (seats A and B) or a group of five (A to E). Seat A is always the host.
+let SEATS = ["A", "B"];
+const GROUP = () => SEATS.length > 2;
+const others = (p = me) => SEATS.filter((s) => s !== p && state.players?.[s]?.name);
+/** The seat after [p] among the game's players: who speaks next, and who marks the speaker. */
+const after = (l, p) => { const s = l.seats || SEATS; return s[(s.indexOf(p) + 1) % s.length]; };
 const AVATARS = ["👦", "👧", "🦊", "🐼", "🦁", "🐯", "🐨", "🐸", "🦉", "🐧"];
 
 const store = {
@@ -96,7 +102,9 @@ let ui = {};          // local, unsaved ticks (scoring a turn) that must survive
 const name = (p) => state.players?.[p]?.name || (p === "A" ? "Host" : "Guest");
 const icon = (p) => state.players?.[p]?.icon || (p === "A" ? "👦" : "👧");
 const online = (p) => !!state.players?.[p]?.online;
-const bothHere = () => SEATS.every(online);
+// A duo plays when both are here; a group when two or more are. In a game, everyone who started it must be here.
+const bothHere = () => (GROUP() ? SEATS.filter(online).length >= 2 : SEATS.every(online));
+const here = (l) => (l?.seats || SEATS).every(online);
 const isHost = () => me === "A";
 
 // The pair stage (from all points ever scored) and what it does to the games.
@@ -108,7 +116,8 @@ function pool(easy, hard) {
 }
 const pickP = (easy, hard) => pick(pool(easy, hard));
 const streakNow = (st = state) => S.status(st.freezes, st.days, today());
-const quest = () => P.questFor(today(), Object.keys(GAMES));
+const fits = (g) => (g.sizes || [2]).includes(SEATS.length);
+const quest = () => P.questFor(today(), Object.keys(GAMES).filter((id) => fits(GAMES[id])));
 const coins = (p) => Math.max(0, (state.totals?.[p] || 0) - (state.spent?.[p] || 0));
 
 // ── Opening a room ────────────────────────────────────────────────────────
@@ -123,39 +132,67 @@ async function openRoom() {
   paint(centerMsg("Unlocking your room…"));
   key = await roomKey(roomId, password);
   let meta = (await get(R("meta"))).val();
+  const owner = params.get("o");
+  if (meta && hostKey && owner && params.get("del") === "1") return deleteRoom(meta, owner);
   if (!meta && hostKey) {
-    // A host link for a room that doesn't exist yet (from the setup page or your own app): create it.
+    // Only the owner's own app can make a room: its host link carries the owner key (o=), which the database checks.
+    if (!owner) return paint(centerMsg("This room doesn't exist", "Rooms are made from Shubham's app. Ask him for a new link."));
     const hn = (params.get("hn") || "").trim().slice(0, 20);
     if (!hn) return paint(hostSetupScreen());
-    meta = await createRoom(hn, params.get("ha") || "👦", params.get("rn") || "Learning");
+    try { meta = await createRoom(hn, params.get("ha") || "👦", params.get("rn") || "Learning", params.get("seats") === "5" ? 5 : 2, owner); }
+    catch { return paint(centerMsg("Couldn't make the room", "The owner key in this link wasn't accepted.")); }
   }
   if (!meta) { store.del("sg2:" + roomId); password = null; return paint(passwordScreen("That password doesn't open this room.")); }
+  SEATS = "ABCDE".slice(0, meta.seats === 5 ? 5 : 2).split("");
   if (hostKey) {
     if ((await sha256(hostKey)) !== meta.hostKeyHash) return paint(centerMsg("This host link doesn't belong to this room.", "Ask the room's owner for the right link."));
     me = "A";
-  } else me = "B";
+  } else if (!GROUP()) me = "B";
+  else {
+    // A group room: this phone's seat if it has one, else the first free seat.
+    const pl = (await get(R("players"))).val() || {};
+    const guests = SEATS.slice(1);
+    me = guests.find((s) => pl[s]?.device === device) || guests.find((s) => !pl[s]?.device) || "B";
+  }
   remember({ seat: me });
   start();
 }
 
-async function createRoom(hostName, hostIcon, roomName) {
-  const meta = { name: roomName.slice(0, 30) || "Learning", mode: "duo", seats: 2, hostKeyHash: await sha256(hostKey), createdAt: serverTimestamp(), guestOpen: true };
-  const res = await runTransaction(R("meta"), (cur) => (cur ? undefined : meta));
-  if (res.committed) await set(R("players/A"), { name: hostName, icon: hostIcon });
+async function createRoom(hostName, hostIcon, roomName, seats, owner) {
+  const meta = { name: roomName.slice(0, 30) || "Learning", mode: seats === 5 ? "group" : "duo", seats, hostKeyHash: await sha256(hostKey), createdAt: serverTimestamp(), guestOpen: true };
+  // The owner key goes to own/<room>, which nobody can read; the rules accept the room only with it, then it's cleared.
+  await update(ref(db), { [`rooms/${key}/meta`]: meta, [`own/${key}`]: owner });
+  await set(ref(db, `own/${key}`), null);
+  await set(R("players/A"), { name: hostName, icon: hostIcon });
   return (await get(R("meta"))).val();
+}
+
+/** The owner's app deletes a room: everything in it goes, for every player. */
+async function deleteRoom(meta, owner) {
+  if ((await sha256(hostKey)) !== meta.hostKeyHash) return paint(centerMsg("This link doesn't belong to this room."));
+  if (!confirm(`Delete the room "${meta.name}" for everyone? Its scores and history go too.`)) { history.replaceState(null, "", `#r=${roomId}`); return location.reload(); }
+  try {
+    await update(ref(db), { [`rooms/${key}`]: null, [`own/${key}`]: owner });
+    await set(ref(db, `own/${key}`), null);
+  } catch { return paint(centerMsg("Couldn't delete the room", "The owner key in this link wasn't accepted.")); }
+  store.del("sg2:" + roomId);
+  history.replaceState(null, "", location.pathname);
+  paint(centerMsg("Room deleted", `"${meta.name}" is gone for everyone.`));
 }
 
 function start() {
   onValue(R(), (s) => {
     const prev = state, first = !loaded;
+    if (!s.exists()) return paint(centerMsg("This room was deleted", "Ask Shubham for a new link."));
     state = { ...EMPTY, ...(s.val() || {}) };
     loaded = true;
     if (!first) celebrate(prev);
     settleFreezes();
     if (seated && !first) {
-      const o = other(me);
-      if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is here`);
-      else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
+      for (const o of SEATS.filter((x) => x !== me)) {
+        if (!prev.players?.[o]?.online && online(o)) toast(`${icon(o)} ${name(o)} is here`);
+        else if (prev.players?.[o]?.online && !online(o)) toast(`${name(o)} went offline`);
+      }
       if (prev.live?.phase === "howto" && state.live?.phase === "count") toast("Both ready. Here we go!");
     }
     // Someone moved this seat to another phone: this one steps aside.
@@ -172,11 +209,11 @@ function start() {
 
 /** Takes this phone's seat. [force] moves the host's seat here from another phone. [profile] is a new guest's name. */
 async function claimSeat(force = false, profile = null) {
-  const o = other(me);
-  if (state.players?.[o]?.device === device) { blocked = { kind: "same" }; return render(); }
-  const guestOpen = !!state.meta?.guestOpen;
-  if (me === "B" && !profile && state.players?.B?.device !== device) {
-    blocked = { kind: state.players?.B?.device && !guestOpen ? "full" : "name" };
+  if (SEATS.some((s) => s !== me && state.players?.[s]?.device === device)) { blocked = { kind: "same" }; return render(); }
+  // In a group room a free seat is open to the next phone; in a duo the host opens the guest seat.
+  const guestOpen = GROUP() ? !state.players?.[me]?.device : !!state.meta?.guestOpen;
+  if (me !== "A" && !profile && state.players?.[me]?.device !== device) {
+    blocked = { kind: state.players?.[me]?.device && !guestOpen ? "full" : "name" };
     return render();
   }
   const mine = R(`players/${me}`);
@@ -185,12 +222,12 @@ async function claimSeat(force = false, profile = null) {
     why = null;
     if (cur?.device && cur.device !== device) {
       if (me === "A" && cur.online && !force) { why = "busy"; return; }
-      if (me === "B" && !guestOpen) { why = "full"; return; }
+      if (me !== "A" && !(GROUP() ? false : guestOpen)) { why = "full"; return; }
     }
     return { ...(cur || {}), ...(profile || {}), online: true, device, seen: Date.now() };
   });
   if (!res.committed) { blocked = { kind: why || "busy" }; return render(); }
-  if (me === "B" && guestOpen) await update(R("meta"), { guestOpen: false });
+  if (me === "B" && !GROUP() && guestOpen) await update(R("meta"), { guestOpen: false });
   blocked = null; seated = true;
   onDisconnect(mine).update({ online: false, seen: serverTimestamp() });
   render();
@@ -252,7 +289,7 @@ function act(fn) {
 function award(l, p, n, why, good = null) {
   l.scores[p] = (l.scores[p] || 0) + n;
   l.log = [...(l.log || []).slice(-30), `${name(p)} ${n >= 0 ? "+" : ""}${n} · ${why}`];
-  l.combo ||= { A: 0, B: 0 };
+  l.combo ||= {};
   if (good === true) {
     l.combo[p] = (l.combo[p] || 0) + 1;
     if (l.combo[p] >= 3) { l.scores[p] += 1; l.log.push(`${name(p)} +1 · combo ×${l.combo[p]} 🔥`); }
@@ -260,7 +297,7 @@ function award(l, p, n, why, good = null) {
   } else if (good === false) l.combo[p] = 0;
   return l;
 }
-const miss = (l, p) => { l.combo ||= { A: 0, B: 0 }; l.combo[p] = 0; return l; };
+const miss = (l, p) => { l.combo ||= {}; l.combo[p] = 0; return l; };
 function feat(l, p, f) { l.feats ||= {}; l.feats[p] = [...new Set([...(l.feats[p] || []), f])]; }
 
 let saving = null;
@@ -270,10 +307,10 @@ async function saveGame() {
   const res = await runTransaction(R("live"), (x) => { if (!x || x.saved || x.phase !== "end") return; x.saved = true; return x; });
   if (!res.committed) return;
   const l = res.snapshot.val();
-  const scores = { A: l.scores?.A || 0, B: l.scores?.B || 0 };
+  const scores = Object.fromEntries((l.seats || SEATS).map((p) => [p, l.scores?.[p] || 0]));
   const secs = Math.round((now() - (l.playAt || l.startedAt)) / 1000);
   await push(R("history"), { game: l.game, at: serverTimestamp(), day: today(), scores, secs, mult: l.mult || 1, early: !!l.early, feats: l.feats || {} });
-  await runTransaction(R("totals"), (t) => ({ A: (t?.A || 0) + Math.max(0, scores.A), B: (t?.B || 0) + Math.max(0, scores.B) }));
+  await runTransaction(R("totals"), (t) => { const n = { ...(t || {}) }; for (const [p, v] of Object.entries(scores)) n[p] = (n[p] || 0) + Math.max(0, v); return n; });
   // A game ended early still gives XP, but only a finished game keeps the streak going.
   if (!l.early) await runTransaction(R(`days/${today()}`), (d) => ({ games: (d?.games || 0) + 1, secs: (d?.secs || 0) + secs }));
 }
@@ -281,7 +318,7 @@ async function saveGame() {
 // Timers and the 3-2-1: whichever phone notices first applies it (once, by its id).
 function tick() {
   const l = state.live;
-  if (!l || !bothHere()) return;
+  if (!l || !here(l)) return;
   const g = GAMES[l.game];
   if (l.phase === "count" && now() >= l.goAt) {
     const id = l.goAt;
@@ -341,7 +378,73 @@ async function checkWord(w) {
 // ── The games ─────────────────────────────────────────────────────────────
 // Each game: title, group, minutes, why (what it trains), rules, scoring, start(), view(live, mine),
 // and optionally begin(live) (when play starts) and timeout(live).
+/** Group games move round the players in order; the next player marks the speaker. */
+const nextIn = (l, secs) => { l.turn = after(l, l.turn); l.round = (l.round || 0) + 1; l.deadline = secs ? now() + secs * 1000 : null; return l; };
+
 const GAMES = {
+  roleplay: {
+    title: "Book Role-play", group: "Role-play", minutes: 10, sizes: [2, 5],
+    why: "Reading aloud with feeling: stress, tone and pace, the parts of pronunciation that tests reward.",
+    rules: ["Each of you plays a character from a famous book. Your lines show on your phone.", "Read your line aloud with the tone in brackets. Act it!", "The next player marks your line, then it moves on.", "With fewer players than characters, some of you play two parts."],
+    scoring: "+1 per mark: clear, tone, stress, pace (4 per line). 4/4 earns the Perfect badge.",
+    start(seats) {
+      const ok = SCENES.map((sc, i) => [sc, i]).filter(([sc]) => (seats.length > 2) === (sc.cast.length > 2));
+      const [sc, s] = pick(ok.length ? ok : SCENES.map((x, i) => [x, i]));
+      const cast = sc.cast.map((_, i) => seats[i % seats.length]);
+      return { s, cast, i: 0, first: cast[sc.lines[0].c] };
+    },
+    rounds: (seats, d) => SCENES[d.s].lines.length,
+    view(l) {
+      const d = l.data, sc = SCENES[d.s], line = sc.lines[d.i];
+      if (!line) return null;
+      const sp = l.turn, marker = after(l, sp);
+      const mine = sc.cast.map((c, i) => (d.cast[i] === me ? c : null)).filter(Boolean);
+      const next = sc.lines[d.i + 1];
+      return [
+        h("div", { class: "kicker" }, `${sc.book.toUpperCase()} · ${sc.title.toUpperCase()} · LINE ${d.i + 1}/${sc.lines.length}`),
+        d.i === 0 ? h("p", { class: "mute" }, sc.setting) : null,
+        h("p", { class: "mute small" }, `You play: ${mine.join(" and ") || "—"}`),
+        card(h("div", { class: "kicker" }, `${sc.cast[line.c]} (${name(sp)}${sp === me ? ", you" : ""})`), big(line.t), h("p", { class: "mute" }, `Say it: ${line.tone}`)),
+        sp === me ? h("p", { class: "go" }, "Read it aloud now, and act it.")
+          : me === marker ? checks(l, ROLE_RUBRIC, `Mark ${name(sp)}'s line`, (n) => act((x) => {
+            if (x.turn !== sp || x.data.i !== d.i) return;
+            rubricAward(x, sp, n, `${sc.cast[line.c]}'s line`);
+            x.data.i++; x.round++;
+            const nx = sc.lines[x.data.i];
+            if (!nx) { x.phase = "end"; return x; }
+            x.turn = x.data.cast[nx.c];
+            return x;
+          }))
+            : h("p", { class: "mute" }, `Listen. ${name(marker)} marks this line.`),
+        next ? h("p", { class: "mute small" }, `Next: ${sc.cast[next.c]} (${name(d.cast[next.c])})`) : null,
+      ];
+    },
+  },
+  discuss: {
+    title: "Group Discussion", group: "Discussion", minutes: 10, sizes: [2, 5],
+    get why() { return "IELTS Part 3 thinking out loud: give a view, respond to others, keep the talk going."; },
+    rules: ["Everyone gets the same question. Take turns round the group, 60 seconds each.", "Give your view with a reason and an example, and react to the speaker before you: “I agree with… but…”.", "The next player marks the speaker on the four IELTS criteria.", "A new question comes after everyone has spoken."],
+    scoring: "+1 per criterion met (4 per turn). Two rounds each.",
+    start: (seats) => ({ q: pick(C.PART3), first: seats[0] }),
+    rounds: (seats) => seats.length * 2,
+    begin: (l) => { l.deadline = now() + 60000; return l; },
+    view(l, mine) {
+      const sp = l.turn, marker = after(l, sp), n = (l.seats || SEATS).length;
+      return [
+        whoTurn(l, "TURN"),
+        card(h("div", { class: "kicker" }, "QUESTION FOR THE GROUP"), big(l.data.q), timer()),
+        mine ? h("p", { class: "go" }, l.round % n === 0 ? "Start the discussion: your view, a reason, an example." : `React to ${name((l.seats || SEATS)[((l.seats || SEATS).indexOf(sp) + n - 1) % n])} first, then add your view.`)
+          : me === marker ? rubric(l, sp, (k) => act((x) => {
+            if (x.turn !== sp || x.round !== l.round) return;
+            rubricAward(x, sp, k, "discussion turn");
+            nextIn(x, 60);
+            if (x.round % n === 0) x.data.q = pick(C.PART3);
+            return endIfDone(x);
+          }))
+            : h("p", { class: "mute" }, `Listen. ${name(marker)} marks ${name(sp)}.`),
+      ];
+    },
+  },
   chain: {
     title: "Word Chain", group: "Warm-up", minutes: 5, why: "Vocabulary recall under time pressure.",
     get rules() { return ["Say a word, then type it.", "It must start with the LAST letter of the previous word.", "No repeats; real English words only (checked by a dictionary).", `${T().chainSecs} seconds per turn.`]; },
@@ -626,10 +729,14 @@ const BASE_ROUNDS = { jam: 4, taboo: 4, paraphrase: 8, wyr: 6, story: 10, hotsea
 async function newGame(id) {
   const g = GAMES[id];
   const base = BASE_ROUNDS[id];
+  // In a group room, the game is for whoever is here when it starts.
+  const seats = GROUP() ? SEATS.filter(online) : SEATS;
+  const zero = Object.fromEntries(seats.map((p) => [p, 0]));
+  const data = g.start(seats);
   await set(R("live"), {
-    game: id, phase: "howto", ready: { A: false, B: false }, turn: pick(SEATS), round: 0,
-    maxRounds: base ? T().rounds(base) : 99, level: lvl(), mult: quest() === id ? 2 : 1,
-    scores: { A: 0, B: 0 }, combo: { A: 0, B: 0 }, data: g.start(), deadline: null, startedAt: now(), log: [], by: me,
+    game: id, phase: "howto", seats, ready: Object.fromEntries(seats.map((p) => [p, false])), turn: data.first || pick(seats), round: 0,
+    maxRounds: g.rounds ? g.rounds(seats, data) : base ? T().rounds(base) : 99, level: lvl(), mult: quest() === id ? 2 : 1,
+    scores: zero, combo: { ...zero }, data, deadline: null, startedAt: now(), log: [], by: me,
   });
 }
 /** Both tap Ready on the how-to-play screen; then a 3-2-1 and the game starts on both phones together. */
@@ -637,7 +744,7 @@ function setReady(v) {
   act((x) => {
     if (x.phase !== "howto") return;
     x.ready = { ...(x.ready || {}), [me]: v };
-    if (x.ready.A && x.ready.B) { x.phase = "count"; x.goAt = now() + 3000; }
+    if ((x.seats || SEATS).every((p) => x.ready[p])) { x.phase = "count"; x.goAt = now() + 3000; }
     return x;
   });
 }
@@ -660,7 +767,7 @@ function render() {
   if (blocked) return paint(blocked.kind === "name" ? nameScreen() : blockedScreen());
   if (!seated) return paint(centerMsg("Joining…"));
   const l = state.live;
-  if (l && !["history", "rewards", "progress", "room"].includes(view)) return paint(bothHere() ? gameScreen(l) : waitScreen(l));
+  if (l && !["history", "rewards", "progress", "room"].includes(view)) return paint(here(l) ? gameScreen(l) : waitScreen(l));
   const screens = { history: historyScreen, rewards: rewardsScreen, progress: progressScreen, room: roomScreen };
   paint((screens[view] || homeScreen)());
 }
@@ -678,6 +785,9 @@ const avatarPicker = (start, onPick) => {
   return box;
 };
 
+function ownerOnly() {
+  $("#app").replaceChildren(centerMsg("Rooms are made in Shubham's app", "Ask him for a room link."));
+}
 function landing() {
   const open = () => {
     const t = $("#jl").value.trim();
@@ -689,39 +799,11 @@ function landing() {
     h("p", { class: "mute" }, "English speaking games for two: IELTS and TOEFL practice on a call."),
     h("input", { id: "jl", placeholder: "Paste your room link" }),
     h("div", { id: "err", class: "err" }),
-    h("button", { class: "primary", onclick: open }, "Open"),
-    h("a", { class: "small mute", href: "#new" }, "Set up a new room")));
+    h("button", { class: "primary", onclick: open }, "Open")));
 }
 
 function oldLinkScreen() {
   $("#app").replaceChildren(centerMsg("This link is from the old version", "Rooms now have a password. Ask the person who invited you for the new link and the password."));
-}
-
-/** Setting up a room: the host's name, the room's name and its password. Gives the host link and the guest link. */
-function setupScreen() {
-  let avatar = "👦";
-  const create = () => {
-    const hn = $("#hn").value.trim(), rn = $("#rn").value.trim() || "Learning", p1 = $("#p1").value.trim(), p2 = $("#p2").value.trim();
-    const err = $("#err");
-    if (!hn) return (err.textContent = "Add your name.");
-    if (p1.length < 6) return (err.textContent = "Use a password of at least 6 characters, with letters and numbers.");
-    if (p1 !== p2) return (err.textContent = "The two passwords don't match.");
-    const r = newCode(16), hk = newCode(24);
-    const host = `${site}#r=${r}&h=${hk}&pw=${encodeURIComponent(p1)}`;
-    $("#app").replaceChildren(h("main", {}, header("Your room is ready"),
-      card(h("div", { class: "kicker" }, "YOUR HOST LINK · KEEP IT PRIVATE"), h("p", { class: "mute" }, "This opens the room as you, the host. Bookmark it, or put it behind the button in your app. Don't send it to anyone."),
-        h("code", { class: "link" }, host), h("button", { class: "chip", onclick: () => copy(host, "Host link copied.") }, "Copy host link")),
-      card(h("div", { class: "kicker" }, "GUEST LINK · SEND THIS"), h("code", { class: "link" }, `${site}#r=${r}`), h("p", { class: "mute" }, "Tell your guest the password separately (say it on the call)."),
-        h("button", { class: "chip", onclick: () => copy(`${site}#r=${r}`, "Guest link copied.") }, "Copy guest link")),
-      h("button", { class: "primary", onclick: () => { location.hash = `r=${r}&h=${hk}&pw=${encodeURIComponent(p1)}&hn=${encodeURIComponent(hn)}&ha=${encodeURIComponent(avatar)}&rn=${encodeURIComponent(rn)}`; } }, "Open my room")));
-  };
-  $("#app").replaceChildren(h("main", {}, header("Set up a room"),
-    h("label", {}, "Your name"), h("input", { id: "hn", maxlength: 20, placeholder: "e.g. Shubham" }), avatarPicker(avatar, (a) => (avatar = a)),
-    h("label", {}, "Room name"), h("input", { id: "rn", maxlength: 30, placeholder: "Learning" }),
-    h("label", {}, "Room password"), h("input", { id: "p1", type: "password", autocomplete: "new-password", placeholder: "At least 6 characters" }),
-    h("input", { id: "p2", type: "password", autocomplete: "new-password", placeholder: "Password again" }),
-    h("p", { class: "mute small" }, "Two players per room. Your guest needs the guest link and this password."),
-    h("div", { id: "err", class: "err" }), h("button", { class: "primary", onclick: create }, "Create room")));
 }
 
 /** A host link for a room that doesn't exist yet, with no name in it: ask the host's name. */
@@ -742,23 +824,26 @@ function passwordScreen(error = "") {
 /** The guest's first time in the room (or on a new phone): their name and a face. */
 let guestAvatar = null;
 function nameScreen() {
-  guestAvatar ||= state.players?.B?.icon || "👧";
+  guestAvatar ||= state.players?.[me]?.icon || "👧";
   const hostName = name("A");
   const join = () => {
     const n = $("#gn").value.trim().slice(0, 20);
     if (!n) return ($("#err").textContent = "Add your name.");
-    if (n.toLowerCase() === hostName.toLowerCase()) return ($("#err").textContent = `${hostName} is the host of this room. This seat is for the other player.`);
+    const taken = SEATS.find((s) => s !== me && name(s).toLowerCase() === n.toLowerCase() && state.players?.[s]?.name);
+    if (taken) return ($("#err").textContent = `${name(taken)} already has a seat in this room. Use your own name.`);
     claimSeat(false, { name: n, icon: guestAvatar });
   };
   return h("main", { class: "center" }, h("h1", {}, `Join ${state.meta?.name || "the room"}`),
     h("p", { class: "mute" }, `${icon("A")} ${hostName} is the host. What's your name?`),
-    h("input", { id: "gn", maxlength: 20, value: state.players?.B?.name || "" }), avatarPicker(guestAvatar, (a) => (guestAvatar = a)), h("div", { id: "err", class: "err" }),
+    h("input", { id: "gn", maxlength: 20, value: state.players?.[me]?.name || "" }), avatarPicker(guestAvatar, (a) => (guestAvatar = a)), h("div", { id: "err", class: "err" }),
     h("button", { class: "primary", onclick: join }, "Join"));
 }
 
 function blockedScreen() {
   const k = blocked.kind;
-  if (k === "same") return centerMsg(`This phone is already ${name(other(me))}`, `${name(other(me))} plays from this phone, so it can't take the other seat too. The other player needs their own phone and their own link.`);
+  const mine = SEATS.find((s) => s !== me && state.players?.[s]?.device === device);
+  if (k === "same") return centerMsg(`This phone is already ${name(mine)}`, `${name(mine)} plays from this phone, so it can't take another seat too. Each player needs their own phone.`);
+  if (k === "full" && GROUP()) return centerMsg("This room is full", `All ${SEATS.length} seats are taken. If you had a seat on another phone, ask ${name("A")} to free it in Room settings, then open this link again.`);
   if (k === "full") return centerMsg("This room is full", `It's a room for two, and both seats are taken. If you're ${name("B")} on a new phone, ask ${name("A")} to tap “Let ${name("B")} switch phone” in Room settings, then open this link again.`);
   const again = h("button", { class: "primary", onclick: () => { blocked = null; claimSeat(true); } }, "Use this phone");
   if (k === "moved") return h("main", { class: "center" }, h("h1", {}, "Opened on another phone"), h("p", { class: "mute" }, `${name(me)} is now playing on another phone or tab.`),
@@ -770,7 +855,7 @@ function blockedScreen() {
 
 /** A game is on but the other player dropped out: wait for them (timers are paused). */
 function waitScreen(l) {
-  const o = other(me);
+  const o = (l.seats || SEATS).find((p) => !online(p)) || other(me);
   return h("main", { class: "center" }, header(title(l.game)),
     h("div", { class: "face pulse" }, icon(o)), h("h1", {}, `Waiting for ${name(o)}…`),
     h("p", { class: "mute" }, `${name(o)} went offline. The game is paused and carries on when they're back.`),
@@ -791,6 +876,8 @@ function avatarBlock(p) {
 
 function scoreboard() {
   const st = streakNow();
+  if (GROUP()) return h("div", { class: "board group" }, SEATS.filter((p) => state.players?.[p]?.name).map(avatarBlock),
+    h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute small" }, "day streak")));
   return h("div", { class: "board" }, avatarBlock("A"),
     h("div", { class: "streak" }, h("div", { class: "flame" }, "🔥"), h("div", { class: "pts" }, st.streak), h("div", { class: "mute small" }, "day streak"),
       h("div", { class: "freezes" + (st.freezes ? "" : " none"), title: "Streak freezes: a missed day uses one" }, `❄️ ×${st.freezes}`)),
@@ -829,6 +916,12 @@ function lobby() {
     h("div", { class: "face" }, has(k) ? icon(k) : "·"),
     h("div", { class: "tt" }, has(k) ? (k === me ? `${name(k)} (you)` : name(k)) : "Empty seat"),
     h("div", { class: "mute small" }, online(k) ? "Here" : has(k) ? `Away · ${ago(state.players?.[k]?.seen)}` : "Waiting for the guest"));
+  if (GROUP()) {
+    const n = SEATS.filter(online).length;
+    return card(h("div", { class: "lobby group" }, SEATS.map(seat)),
+      n >= 2 ? h("p", { class: "go" }, `${n} of ${SEATS.length} here. Pick a game; it's for whoever is here now.`) : h("p", { class: "mute" }, "Games open when two or more are here."),
+      isHost() ? h("button", { class: "chip", onclick: shareGuest }, "Send the guest link") : null);
+  }
   const note = bothHere() ? h("p", { class: "go" }, "You're both here. Pick a game.")
     : [h("p", { class: "mute" }, `Waiting for ${has(o) ? name(o) : "your guest"}… Games open when you're both here.`),
       isHost() ? h("button", { class: "chip", onclick: shareGuest }, "Send the guest link") : null];
@@ -840,13 +933,14 @@ function homeScreen() {
   const best = P.bests(state.history);
   const q = quest();
   const week = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); return d; });
-  const groups = [...new Set(Object.values(GAMES).map((g) => g.group))];
+  const shown = Object.entries(GAMES).filter(([, g]) => fits(g));
+  const groups = [...new Set(shown.map(([, g]) => g.group))];
   return h("main", {}, header("Play together"), lobby(), scoreboard(), nudge(),
     h("div", { class: "quest" }, h("span", { class: "qi" }, "⚔️"), h("div", {}, h("b", {}, `Today's quest: ${title(q)}`), h("div", { class: "mute small" }, "Double XP for this game today."))),
     stageBar(),
     h("div", { class: "week" }, week.map((d) => { const k = d.toLocaleDateString("en-CA"); return h("div", { class: "day" + (state.days?.[k] ? " done" : streakNow().used[k] ? " frozen" : "") }, h("div", { class: "mute" }, d.toLocaleDateString("en", { weekday: "narrow" })), h("div", {}, d.getDate())); })),
     groups.map((gr) => [h("div", { class: "kicker" }, gr),
-      h("div", { class: "grid" + (open ? "" : " locked") }, Object.entries(GAMES).filter(([, g]) => g.group === gr).map(([id, g]) => h("button", { class: "tile" + (id === q ? " quest-tile" : ""), disabled: !open, onclick: () => newGame(id) },
+      h("div", { class: "grid" + (open ? "" : " locked") }, shown.filter(([, g]) => g.group === gr).map(([id, g]) => h("button", { class: "tile" + (id === q ? " quest-tile" : ""), disabled: !open, onclick: () => newGame(id) },
         h("div", { class: "tt" }, g.title), h("div", { class: "mute small" }, `~${g.minutes} min${id === q ? " · ⚔️ 2× XP" : ""}`), best[id] ? h("div", { class: "mute small" }, `🏆 ${best[id].score} · ${name(best[id].by)}`) : null)))]),
     h("div", { class: "row" },
       h("button", { class: "chip", onclick: go("progress") }, "Progress & badges"),
@@ -869,7 +963,7 @@ function howtoScreen(l) {
       h("div", { class: "kicker" }, "WHY IT HELPS"), h("p", { class: "mute" }, g.why)),
     h("div", { class: "row spread" }, h("span", { class: "mute" }, best ? `🏆 Record: ${best.score} by ${name(best.by)}` : "No record yet: set one!"), l.mult > 1 ? h("span", { class: "quest-tag" }, "⚔️ 2× XP today") : null),
     h("p", { class: "mute" }, `${l.turn === me ? "You go" : name(l.turn) + " goes"} first.`),
-    h("div", { class: "rdys" }, seat("A"), seat("B")),
+    h("div", { class: "rdys" }, (l.seats || SEATS).map(seat)),
     rd[me] ? h("button", { class: "chip", onclick: () => setReady(false) }, "Not ready yet") : h("button", { class: "primary big-btn", onclick: () => setReady(true) }, "I'm ready"),
     h("button", { class: "chip", onclick: () => set(R("live"), null) }, "Choose another game"));
 }
@@ -879,7 +973,7 @@ function gameScreen(l) {
   if (!g) return h("main", {}, header("Game"), h("button", { class: "primary", onclick: () => set(R("live"), null) }, "Back to games"));
   if (l.phase === "howto") return howtoScreen(l);
   if (l.phase === "count") return h("main", { class: "center" }, h("div", { class: "kicker" }, g.title), h("div", { id: "count", class: "count" }, Math.max(1, Math.ceil((l.goAt - now()) / 1000))), h("p", { class: "mute" }, `${l.turn === me ? "You go" : name(l.turn) + " goes"} first`));
-  const sc = h("div", { class: "mini" }, SEATS.map((p) => h("span", { class: p === me ? "me" : "" }, `${name(p)} ${l.scores?.[p] || 0}${(l.combo?.[p] || 0) >= 3 ? ` 🔥×${l.combo[p]}` : ""}`)));
+  const sc = h("div", { class: "mini" }, (l.seats || SEATS).map((p) => h("span", { class: p === me ? "me" : "" }, `${name(p)} ${l.scores?.[p] || 0}${(l.combo?.[p] || 0) >= 3 ? ` 🔥×${l.combo[p]}` : ""}`)));
   if (l.phase === "end") return endScreen(l, g, sc);
   // Ending early needs both: one asks, the other agrees. An early end has no winner and sets no record.
   const ask = l.endAsk;
@@ -887,7 +981,7 @@ function gameScreen(l) {
     ? card(h("b", {}, `${name(ask)} wants to end this game.`), h("p", { class: "mute small" }, "It would end with no winner and no record. Points so far still count toward XP."),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act((x) => { if (!x.endAsk) return; x.phase = "end"; x.early = true; x.deadline = null; return x; }) }, "End it"),
         h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = null; return x; }) }, "Keep playing")))
-    : ask === me ? h("div", { class: "row" }, h("span", { class: "mute" }, `Asked ${name(other(me))} to end the game…`), h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = null; return x; }) }, "Cancel"))
+    : ask === me ? h("div", { class: "row" }, h("span", { class: "mute" }, `Asked ${GROUP() ? "the others" : name(other(me))} to end the game…`), h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = null; return x; }) }, "Cancel"))
       : h("button", { class: "chip", onclick: () => act((x) => { x.endAsk = me; return x; }) }, "Ask to end game");
   return h("main", {}, header(g.title), sc, ...[g.view(l, l.turn === me)].flat(3).filter(Boolean),
     h("details", {}, h("summary", {}, "Rules & log"), h("ul", {}, g.rules.map((r) => h("li", {}, r))), h("p", { class: "mute" }, g.scoring), h("div", { class: "log" }, (l.log || []).slice().reverse().map((x) => h("div", {}, x)))), endBar);
@@ -895,14 +989,14 @@ function gameScreen(l) {
 
 function endScreen(l, g, sc) {
   if (!l.saved) finishGame();
-  const a = l.scores.A || 0, b = l.scores.B || 0;
+  const w = P.winner({ scores: l.scores, early: l.early });
   // The record to beat comes from games finished before this one.
   const earlier = Object.fromEntries(Object.entries(state.history || {}).filter(([, x]) => (x.at || 0) < (l.playAt || l.startedAt)));
   const before = P.bests(earlier)[l.game];
-  const top = Math.max(a, b), topBy = a >= b ? "A" : "B";
+  const ss = Object.entries(l.scores || {}), top = Math.max(0, ...ss.map(([, v]) => v || 0)), topBy = (ss.find(([, v]) => (v || 0) === top) || ["A"])[0];
   const newRecord = !l.early && top > 0 && top > (before?.score || 0);
-  const head = l.early ? "Ended early: no winner this time" : a === b ? "A draw!" : `${icon(a > b ? "A" : "B")} ${name(a > b ? "A" : "B")} wins! 🏆`;
-  const mine = Math.max(0, l.scores[me] || 0) * (l.mult || 1) + (!l.early && (l.scores[me] || 0) > (l.scores[other(me)] || 0) ? P.WIN_XP : 0);
+  const head = l.early ? "Ended early: no winner this time" : w === "draw" ? "A draw!" : `${icon(w)} ${name(w)} wins! 🏆`;
+  const mine = Math.max(0, l.scores[me] || 0) * (l.mult || 1) + (w === me ? P.WIN_XP : 0);
   return h("main", {}, header(g.title), card(big(head), sc,
     newRecord ? h("p", { class: "go" }, `🏆 New record: ${top} by ${name(topBy)}!`) : null,
     h("p", { class: "mute" }, `+${mine} XP for you${l.mult > 1 ? " (today's quest: 2×)" : ""}`)),
@@ -919,7 +1013,7 @@ function progressScreen() {
       h("div", { class: "mute small" }, `${r.wins} wins · ${r.losses} losses · ${r.draws} draws · best run ${r.best}`),
       h("div", { class: "badges" }, P.badges(state.history, p).map((x) => h("div", { class: "badge" + (x.got ? " got" : ""), title: x.hint }, h("span", { class: "bi" }, x.icon), h("div", {}, x.name), h("div", { class: "mute small" }, x.got ? "Earned" : x.hint)))));
   };
-  return h("main", {}, header("Progress", go("home")), stageBar(), person("A"), person("B"),
+  return h("main", {}, header("Progress", go("home")), stageBar(), SEATS.filter((p) => state.players?.[p]?.name).map(person),
     card(h("div", { class: "kicker" }, "RECORDS · THEY ONLY GO UP"),
       Object.keys(GAMES).map((id) => h("div", { class: "row spread" }, h("span", {}, title(id)), h("span", { class: "mute" }, best[id] ? `${best[id].score} · ${name(best[id].by)} · ${best[id].day}` : "—")))),
     h("p", { class: "mute small" }, "Personal XP: your points in each game (double on the quest game) plus 10 per win. Bands, records and badges are worked out from finished games, so nobody can change them."));
@@ -938,8 +1032,10 @@ function rewardsScreen() {
   const kudos = Object.values(state.kudos || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 20);
   const redeemed = Object.values(state.redeemed || {}).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 10);
   const givenToday = Object.values(state.kudos || {}).filter((k) => k.from === me && k.day === today()).length;
+  const to = others();
+  const pickTo = h("select", { id: "kt" }, to.map((p) => h("option", { value: p }, name(p))));
   return h("main", {}, header("Rewards", go("home")),
-    h("div", { class: "row spread" }, SEATS.map((p) => h("span", {}, `${icon(p)} ${name(p)}: 🪙 ${coins(p)}`))),
+    h("div", { class: "row spread" }, SEATS.filter((p) => state.players?.[p]?.name).map((p) => h("span", {}, `${icon(p)} ${name(p)}: 🪙 ${coins(p)}`))),
     h("p", { class: "mute small" }, "Every point you score is also a coin to spend here. Spending coins never lowers your points, band or records."),
     card(h("div", { class: "kicker" }, "REWARD SHOP"),
       shop.length ? shop.map(([, s]) => h("div", { class: "row spread" }, h("span", {}, s.name), h("button", { class: "chip", disabled: coins(me) < s.price, onclick: async () => {
@@ -950,17 +1046,25 @@ function rewardsScreen() {
       h("div", { class: "row" }, h("input", { id: "rw", placeholder: "New reward", maxlength: 60 }), h("input", { id: "rp", placeholder: "Coins", inputmode: "numeric", style: "max-width:90px" }),
         h("button", { class: "chip", onclick: () => { const n = $("#rw").value.trim(); const p = parseInt($("#rp").value, 10); if (n && p > 0) push(R("shop"), { name: n.slice(0, 60), price: Math.min(p, 9999), by: me }); } }, "Add"))),
     redeemed.length ? card(h("div", { class: "kicker" }, "REDEEMED"), redeemed.map((r) => h("div", { class: "mute" }, `${name(r.by)} · ${r.name} (${r.price}) · ${r.day}`))) : null,
-    card(h("div", { class: "kicker" }, `SEND ${name(other(me)).toUpperCase()} A ❤️ · ${Math.max(0, 3 - givenToday)} LEFT TODAY`),
-      h("div", { class: "row" }, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase", maxlength: 80 }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
+    card(h("div", { class: "kicker" }, `SEND A ❤️ · ${Math.max(0, 3 - givenToday)} LEFT TODAY`),
+      h("div", { class: "row" }, to.length > 1 ? pickTo : null, h("input", { id: "kd", placeholder: "For what? e.g. great paraphrase", maxlength: 80 }), h("button", { class: "primary", disabled: givenToday >= 3, onclick: async () => {
         const note = $("#kd").value.trim().slice(0, 80); if (!note) return;
         $("#kd").value = "";
-        await push(R("kudos"), { from: me, to: other(me), note, at: serverTimestamp(), day: today() });
+        const who = to.length > 1 ? $("#kt").value : to[0] || other(me);
+        await push(R("kudos"), { from: me, to: who, note, at: serverTimestamp(), day: today() });
       } }, "Send ❤️")),
       kudos.map((k) => h("div", { class: "mute" }, `❤️ ${name(k.from)} → ${name(k.to)}: ${k.note}`))));
 }
 
 /** Host only: the links, and letting the guest move to a new phone. Nothing here touches scores. */
 function roomScreen() {
+  if (GROUP()) return h("main", {}, header("Room settings", go("home")),
+    card(h("div", { class: "kicker" }, "GUEST LINK"), h("code", { class: "link" }, guestLink()), h("p", { class: "mute small" }, "Everyone uses this link with the room password. Tell them the password separately."),
+      h("button", { class: "chip", onclick: shareGuest }, "Share guest link")),
+    card(h("div", { class: "kicker" }, `SEATS · ${SEATS.length} PLAYERS`), SEATS.slice(1).map((p) => h("div", { class: "row spread" },
+      h("span", {}, state.players?.[p]?.device ? `${icon(p)} ${name(p)}` : "Free seat"),
+      state.players?.[p]?.device ? h("button", { class: "chip", onclick: () => { if (confirm(`Free ${name(p)}'s seat? The next phone that opens the guest link takes it.`)) update(R(`players/${p}`), { device: null, online: false }); } }, "Free seat") : null))),
+    h("p", { class: "mute small" }, "To delete this room, use Shubh IELTS on your phone or laptop."));
   const g = state.players?.B;
   return h("main", {}, header("Room settings", go("home")),
     card(h("div", { class: "kicker" }, "GUEST LINK"), h("code", { class: "link" }, guestLink()), h("p", { class: "mute small" }, "Your guest also needs the room password. Tell them separately."),
@@ -971,11 +1075,11 @@ function roomScreen() {
       h("p", {}, g?.name ? `${icon("B")} ${g.name} holds the guest seat on their phone.` : "Nobody has joined yet."),
       state.meta?.guestOpen ? h("p", { class: "mute" }, "The guest seat is open: the next phone that opens the guest link with the password takes it.")
         : g?.name ? h("button", { class: "chip", onclick: () => { if (confirm(`Let ${g.name} join from a new phone? The next phone to open the guest link with the password takes the guest seat.`)) update(R("meta"), { guestOpen: true }); } }, `Let ${g.name} switch phone`) : null),
-    h("p", { class: "mute small" }, "Rooms hold two players for now. Group rooms are planned."));
+    h("p", { class: "mute small" }, "To delete this room, use Shubh IELTS on your phone or laptop."));
 }
 
 // Start only after everything above exists.
-if (location.hash === "#new") setupScreen();
+if (location.hash === "#new") ownerOnly();
 else if (params.get("room")) oldLinkScreen();
 else if (!roomId) landing();
 else openRoom();

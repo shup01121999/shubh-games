@@ -15,12 +15,16 @@ export const WIN_XP = 10;
 const entries = (history) => Object.values(history || {}).filter(Boolean).sort((a, b) => (a.at || 0) - (b.at || 0));
 const pts = (g, p) => Math.max(0, g?.scores?.[p] || 0);
 
-/** Who won a finished game: "A", "B", "draw", or null when it was ended early. */
+/** Who won a finished game: a seat ("A"…"E"), "draw" when the top score is shared, or null when it was ended early. */
 export function winner(g) {
   if (!g || g.early) return null;
-  const a = g.scores?.A || 0, b = g.scores?.B || 0;
-  return a === b ? "draw" : a > b ? "A" : "B";
+  const s = Object.entries(g.scores || {}).map(([p, v]) => [p, v || 0]);
+  if (!s.length) return "draw";
+  const top = Math.max(...s.map(([, v]) => v));
+  const at = s.filter(([, v]) => v === top);
+  return at.length > 1 ? "draw" : at[0][0];
 }
+const sum = (g) => Object.keys(g?.scores || {}).reduce((n, p) => n + pts(g, p), 0);
 
 /** Personal XP: your own points (doubled on the quest game) plus a bonus for each win. */
 export function personalXp(history, p) {
@@ -36,7 +40,7 @@ export function band(xp) {
 
 /** Pair XP for the shared stage: everybody's points, doubled on the quest game. */
 export function pairXp(history) {
-  return entries(history).reduce((n, g) => n + (pts(g, "A") + pts(g, "B")) * (g.mult || 1), 0);
+  return entries(history).reduce((n, g) => n + sum(g) * (g.mult || 1), 0);
 }
 
 export const STAGES = ["", "First Words", "Small Talk", "Storytellers", "Quick Thinkers", "Debaters",
@@ -60,7 +64,7 @@ export function bests(history) {
   const out = {};
   for (const g of entries(history)) {
     if (g.early) continue;
-    for (const p of ["A", "B"]) {
+    for (const p of Object.keys(g.scores || {})) {
       const s = g.scores?.[p] || 0;
       if (s > 0 && s > (out[g.game]?.score || 0)) out[g.game] = { score: s, by: p, day: g.day };
     }

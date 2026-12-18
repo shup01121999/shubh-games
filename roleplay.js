@@ -1,0 +1,95 @@
+// Book role-play scenes. The stories are public domain; every line here is our own short retelling, written for
+// speaking practice (not the books' text). Each line: c = the character's index in cast, t = the words, tone = how to say it.
+export const SCENES = [
+  {
+    book: "Romeo and Juliet", title: "The balcony", setting: "Night. Juliet is on her balcony; Romeo hides in the garden below.",
+    cast: ["Romeo", "Juliet"],
+    lines: [
+      { c: 1, t: "Oh Romeo, why do you have to be a Montague? Our families hate each other.", tone: "sad, thinking aloud" },
+      { c: 0, t: "Then I'll give up my name tonight, if it keeps me away from you.", tone: "warm, brave" },
+      { c: 1, t: "Who's there? How did you climb these walls? If my family finds you, they'll kill you.", tone: "shocked, then worried" },
+      { c: 0, t: "Love helped me climb them. I'm more afraid of your eyes than of twenty swords.", tone: "playful, confident" },
+      { c: 1, t: "Don't say it just because it sounds beautiful. Do you really love me?", tone: "serious, a little shy" },
+      { c: 0, t: "I swear by the moon that lights those trees.", tone: "romantic, slow" },
+      { c: 1, t: "Not the moon. It changes every month, and I don't want your love to change.", tone: "gentle, teasing" },
+      { c: 0, t: "Then tell me what to swear by, and I'll do it.", tone: "eager" },
+      { c: 1, t: "This is too fast. Goodnight, Romeo. Let's meet again before we promise anything.", tone: "careful, kind" },
+      { c: 0, t: "Will you leave me with nothing tonight?", tone: "disappointed, soft" },
+      { c: 1, t: "Parting is so sweet and so sad that I could say goodnight until morning.", tone: "happy and sad together" },
+    ],
+  },
+  {
+    book: "Pride and Prejudice", title: "The first proposal", setting: "A quiet sitting room. Mr Darcy arrives suddenly to speak to Elizabeth.",
+    cast: ["Mr Darcy", "Elizabeth"],
+    lines: [
+      { c: 0, t: "I've tried to fight it, and I can't. I admire and love you very much.", tone: "nervous, then proud" },
+      { c: 1, t: "I'm surprised, Mr Darcy. You've never given me any reason to think so.", tone: "cool, polite" },
+      { c: 0, t: "It goes against my family, my position, and my own good sense. Still, I'm asking you to marry me.", tone: "formal, a little arrogant" },
+      { c: 1, t: "You tell me you love me against your better judgement, and you expect me to be grateful?", tone: "controlled anger" },
+      { c: 0, t: "Is this your answer? May I know why I'm refused with so little politeness?", tone: "hurt, stiff" },
+      { c: 1, t: "You separated my sister from the man she loved. Do you deny it?", tone: "firm, accusing" },
+      { c: 0, t: "I don't deny it. I did what I thought was right for my friend.", tone: "calm, unashamed" },
+      { c: 1, t: "From the first day we met, your pride made you the last man I could ever marry.", tone: "strong, final" },
+      { c: 0, t: "Forgive me for taking up so much of your time. I wish you health and happiness.", tone: "cold, wounded" },
+    ],
+  },
+  {
+    book: "A Study in Scarlet", title: "Holmes meets Watson", setting: "A hospital laboratory in London. A young doctor meets a strange chemist.",
+    cast: ["Sherlock Holmes", "Dr Watson"],
+    lines: [
+      { c: 0, t: "How do you do? You've been in Afghanistan, I see.", tone: "quick, matter-of-fact" },
+      { c: 1, t: "How on earth did you know that?", tone: "amazed" },
+      { c: 0, t: "Your face is sunburnt but your wrists are pale, and you hold your left arm stiffly. A wounded army doctor.", tone: "fast, pleased with himself" },
+      { c: 1, t: "That's remarkable. I'm looking for rooms, and someone said you need a flatmate.", tone: "friendly, curious" },
+      { c: 0, t: "I should warn you: I smoke a strong pipe, I do experiments, and sometimes I don't speak for days.", tone: "honest, a little proud" },
+      { c: 1, t: "I keep a dog, I hate noise, and I'm extremely lazy. Shall we try?", tone: "dry humour" },
+      { c: 0, t: "Do you count playing the violin as noise?", tone: "slightly worried" },
+      { c: 1, t: "Played well, it's wonderful. Played badly…", tone: "teasing, pause at the end" },
+      { c: 0, t: "Then we'll get along. Baker Street, tomorrow at noon.", tone: "decided, cheerful" },
+    ],
+  },
+  {
+    book: "Romeo and Juliet", title: "The Capulet party", setting: "A big masked party at the Capulets' house. Romeo has come in secret.",
+    cast: ["Romeo", "Juliet", "Tybalt", "Lord Capulet", "Nurse"],
+    lines: [
+      { c: 3, t: "Welcome, everyone! Dance, eat, enjoy yourselves. Musicians, play!", tone: "loud, happy host" },
+      { c: 0, t: "Who is that girl? She shines brighter than all the candles in this room.", tone: "amazed, quiet" },
+      { c: 2, t: "That voice is a Montague's. Bring me my sword! How dare he come here?", tone: "angry, hissing" },
+      { c: 3, t: "Calm down, Tybalt. It's Romeo, and people say he's a good young man. Leave him alone.", tone: "firm, annoyed" },
+      { c: 2, t: "I won't stand here and accept it!", tone: "furious" },
+      { c: 3, t: "You will, because this is my house. Behave, or leave.", tone: "commanding" },
+      { c: 0, t: "Excuse me. If my hand has upset you by touching yours, let me make it up to you.", tone: "charming, shy" },
+      { c: 1, t: "You have a very polite way of asking. Do you always talk like a poem?", tone: "amused, curious" },
+      { c: 4, t: "Madam, your mother wants to speak to you. Quickly now!", tone: "busy, bossy" },
+      { c: 0, t: "Who is her mother?", tone: "worried" },
+      { c: 4, t: "The lady of this house, of course. Her daughter is the one you were talking to.", tone: "proud, gossipy" },
+      { c: 1, t: "Nurse, who is that young man? If he's married, I'll never marry at all.", tone: "dreamy, then serious" },
+      { c: 4, t: "His name is Romeo, and he's a Montague, the only son of your family's great enemy.", tone: "careful, low voice" },
+      { c: 1, t: "My only love comes from my only hate. Too early seen, and known too late!", tone: "shocked, sad" },
+    ],
+  },
+  {
+    book: "A Christmas Carol", title: "Christmas Eve at the office", setting: "A cold office in London. Scrooge counts money; his clerk shivers.",
+    cast: ["Scrooge", "Fred", "Bob Cratchit", "The Visitor", "Marley's Ghost"],
+    lines: [
+      { c: 1, t: "Merry Christmas, Uncle! Come and have dinner with us tomorrow.", tone: "bright, warm" },
+      { c: 0, t: "Christmas? Humbug! What has Christmas ever done for you except make you poorer?", tone: "grumpy, sharp" },
+      { c: 1, t: "It's a kind time, when people open their hearts. I believe it has done me good.", tone: "patient, sincere" },
+      { c: 2, t: "Well said, sir!", tone: "excited, then embarrassed" },
+      { c: 0, t: "Another word from you, Cratchit, and you'll celebrate by losing your job!", tone: "cold, threatening" },
+      { c: 3, t: "Good evening. We're collecting money for the poor, who have nothing this winter.", tone: "polite, hopeful" },
+      { c: 0, t: "Are there no prisons? No workhouses? I pay for those. Good afternoon!", tone: "rude, dismissive" },
+      { c: 2, t: "Mr Scrooge, may I have tomorrow off? It's only once a year.", tone: "nervous, hopeful" },
+      { c: 0, t: "Fine. But be here even earlier the next morning.", tone: "unwilling" },
+      { c: 4, t: "Ebenezer Scrooge! I wear the chains I made in life, link by link.", tone: "deep, slow, scary" },
+      { c: 0, t: "Jacob? You were always a good man of business.", tone: "frightened, shaking" },
+      { c: 4, t: "People were my business! Three spirits will visit you. Listen to them.", tone: "loud, desperate" },
+    ],
+  },
+];
+
+/** What the listener marks on each line. */
+export const ROLE_RUBRIC = [
+  ["Clear", "every word easy to hear"], ["Tone", "sounded the way the note says"],
+  ["Stress", "the key words stood out"], ["Pace", "natural speed, good pauses"],
+];

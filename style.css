@@ -120,3 +120,7 @@ label { font: 600 13px "Barlow Condensed", sans-serif; letter-spacing: .04em; co
 .badge .bi { font-size: 22px; }
 code.link { display: block; word-break: break-all; font-size: 13px; padding: 8px; background: var(--fill); }
 .cue { white-space: pre-line; font-size: 17px; margin: 0; }
+/* Group rooms (up to five players) */
+.board.group, .lobby.group { grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
+.rdys { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+select { font: inherit; padding: 10px; border-radius: 10px; }
