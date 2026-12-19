@@ -81,6 +81,12 @@
       "$room": {
         ".write": "newData.val() === 'OWNER_KEY' || !newData.exists()"
       }
+    },
+    "sync": {
+      "$pair": {
+        ".read": "$pair.length === 32",
+        ".write": "$pair.length === 32"
+      }
     }
   }
 }
