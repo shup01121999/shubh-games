@@ -77,8 +77,13 @@ const site = location.origin + location.pathname;
 const roomId = params.get("r");
 const saved = (roomId && store.json("sg2:" + roomId)) || {};
 let password = params.get("pw") || saved.pw || null;
-const hostKey = params.get("h") || saved.hk || null;
-const guestLink = () => `${site}#r=${roomId}`;
+// Free rooms (#g=<code>): anyone can start one for two players, no password. They keep no history, end when a
+// player taps End room, and expire after 12 hours, so they leave almost nothing in the database.
+const gcode = /^[a-z0-9]{16}$/.test(params.get("g") || "") ? params.get("g") : null;
+const GUEST = !!gcode;
+const GUEST_TTL = 12 * 3600e3;
+let hostKey = GUEST ? store.json("sgg:" + gcode)?.hk || null : params.get("h") || saved.hk || null;
+const guestLink = () => (GUEST ? `${site}#g=${gcode}` : `${site}#r=${roomId}`);
 const hostLink = () => `${site}#r=${roomId}&h=${hostKey}&pw=${encodeURIComponent(password)}`;
 // This phone's id. One phone holds one seat, so nobody ends up playing against themselves.
 const device = store.get("device") || (() => { const d = newCode(12); store.set("device", d); return d; })();
@@ -86,7 +91,7 @@ const device = store.get("device") || (() => { const d = newCode(12); store.set(
 const app = initializeApp(firebaseConfig);
 const db = getDatabase(app);
 let key = null;
-const R = (p = "") => ref(db, `rooms/${key}${p ? "/" + p : ""}`);
+const R = (p = "") => ref(db, `${GUEST ? "guest/" + gcode : "rooms/" + key}${p ? "/" + p : ""}`);
 let offset = 0;
 onValue(ref(db, ".info/serverTimeOffset"), (s) => (offset = s.val() || 0));
 const now = () => Date.now() + offset;
@@ -183,7 +188,7 @@ async function deleteRoom(meta, owner) {
 function start() {
   onValue(R(), (s) => {
     const prev = state, first = !loaded;
-    if (!s.exists()) return paint(centerMsg("This room was deleted", "Ask Shubham for a new link."));
+    if (!s.exists()) return paint(GUEST ? endedScreen() : centerMsg("This room was deleted", "Ask Shubham for a new link."));
     state = { ...EMPTY, ...(s.val() || {}) };
     loaded = true;
     if (!first) celebrate(prev);
@@ -236,7 +241,7 @@ async function claimSeat(force = false, profile = null) {
 // Missed days use a freeze, and freezes are earned, in one transaction, so both phones agree.
 let settling = false;
 async function settleFreezes() {
-  if (settling || !S.settle(state.freezes, state.days, today())) return;
+  if (GUEST || settling || !S.settle(state.freezes, state.days, today())) return;
   settling = true;
   try { await runTransaction(R("freezes"), (cur) => S.settle(cur, state.days, today()) ?? undefined); } catch {}
   settling = false;
@@ -265,9 +270,9 @@ function toast(text) {
 
 async function shareGuest() {
   const url = guestLink();
-  const text = "Join me for English games (I'll tell you the password):";
+  const text = GUEST ? "Join me for English speaking games:" : "Join me for English games (I'll tell you the password):";
   if (navigator.share) { try { await navigator.share({ title: "Shubh Games", text, url }); return; } catch (e) { if (e.name === "AbortError") return; } }
-  copy(url, "Guest link copied. Tell them the password separately.");
+  copy(url, GUEST ? "Link copied. Send it to your partner." : "Guest link copied. Tell them the password separately.");
 }
 async function copy(text, done) {
   try { await navigator.clipboard.writeText(text); toast(done); } catch { prompt("Copy this:", text); }
@@ -305,7 +310,7 @@ function finishGame() { return (saving ||= saveGame().finally(() => { saving = n
 async function saveGame() {
   // Saves the result once, whichever phone gets there first. History is only ever added to.
   const res = await runTransaction(R("live"), (x) => { if (!x || x.saved || x.phase !== "end") return; x.saved = true; return x; });
-  if (!res.committed) return;
+  if (!res.committed || GUEST) return;
   const l = res.snapshot.val();
   const scores = Object.fromEntries((l.seats || SEATS).map((p) => [p, l.scores?.[p] || 0]));
   const secs = Math.round((now() - (l.playAt || l.startedAt)) / 1000);
@@ -791,16 +796,48 @@ function ownerOnly() {
 function landing() {
   const open = () => {
     const t = $("#jl").value.trim();
-    if (!/[#&]r=[a-z0-9]{8,}/i.test(t)) { $("#err").textContent = "Paste the whole link you were sent."; return; }
+    if (!/[#&](r|g)=[a-z0-9]{8,}/i.test(t)) { $("#err").textContent = "Paste the whole link you were sent."; return; }
     location.hash = t.slice(t.indexOf("#") + 1);
   };
   $("#app").replaceChildren(h("main", { class: "center" },
     h("h1", {}, "Shubh Games"),
     h("p", { class: "mute" }, "English speaking games for two: IELTS and TOEFL practice on a call."),
+    h("button", { class: "primary", onclick: newGuestRoom }, "Start a free room"),
+    h("p", { class: "mute small" }, "Free to play with a partner. Nothing is kept after you finish."),
+    h("p", { class: "mute" }, "Got a link?"),
     h("input", { id: "jl", placeholder: "Paste your room link" }),
     h("div", { id: "err", class: "err" }),
-    h("button", { class: "primary", onclick: open }, "Open"),
-    h("p", { class: "mute" }, "Want to play? Ask Shubham for a room link and its password.")));
+    h("button", { onclick: open }, "Open")));
+}
+
+/** Starts a free room on this phone (and ends this phone's previous one, so rooms don't pile up). */
+function newGuestRoom() {
+  const last = store.get("sgg-last");
+  if (last) { set(ref(db, "guest/" + last), null).catch(() => {}); store.del("sgg:" + last); }
+  const code = newCode(16);
+  store.set("sgg:" + code, JSON.stringify({ hk: newCode(24) }));
+  store.set("sgg-last", code);
+  location.hash = "g=" + code;
+}
+function endedScreen() {
+  return h("main", { class: "center" }, h("h1", {}, "This room has ended"), h("p", { class: "mute" }, "Free rooms end when a player ends them, or after 12 hours."),
+    h("button", { class: "primary", onclick: () => { location.hash = ""; newGuestRoom(); } }, "Start a new free room"));
+}
+async function openGuest() {
+  paint(centerMsg("Opening the room…"));
+  let meta = (await get(R("meta"))).val();
+  if (meta && now() - (meta.createdAt || 0) > GUEST_TTL) { await set(R(), null).catch(() => {}); meta = null; if (hostKey) return paint(endedScreen()); }
+  if (!meta) {
+    if (!hostKey) return paint(endedScreen());
+    const hn = (params.get("hn") || "").trim().slice(0, 20);
+    if (!hn) return paint(hostSetupScreen());
+    await set(R("meta"), { name: "Free room", mode: "duo", seats: 2, hostKeyHash: await sha256(hostKey), createdAt: serverTimestamp(), guestOpen: true });
+    await set(R("players/A"), { name: hn, icon: "👦" });
+    history.replaceState(null, "", "#g=" + gcode);
+    meta = (await get(R("meta"))).val();
+  }
+  me = hostKey && (await sha256(hostKey)) === meta.hostKeyHash ? "A" : "B";
+  start();
 }
 
 function oldLinkScreen() {
@@ -944,9 +981,9 @@ function homeScreen() {
       h("div", { class: "grid" + (open ? "" : " locked") }, shown.filter(([, g]) => g.group === gr).map(([id, g]) => h("button", { class: "tile" + (id === q ? " quest-tile" : ""), disabled: !open, onclick: () => newGame(id) },
         h("div", { class: "tt" }, g.title), h("div", { class: "mute small" }, `~${g.minutes} min${id === q ? " · ⚔️ 2× XP" : ""}`), best[id] ? h("div", { class: "mute small" }, `🏆 ${best[id].score} · ${name(best[id].by)}`) : null)))]),
     h("div", { class: "row" },
-      h("button", { class: "chip", onclick: go("progress") }, "Progress & badges"),
-      h("button", { class: "chip", onclick: go("history") }, "History"),
-      h("button", { class: "chip", onclick: go("rewards") }, "Rewards"),
+      GUEST ? null : h("button", { class: "chip", onclick: go("progress") }, "Progress & badges"),
+      GUEST ? null : h("button", { class: "chip", onclick: go("history") }, "History"),
+      GUEST ? null : h("button", { class: "chip", onclick: go("rewards") }, "Rewards"),
       isHost() ? h("button", { class: "chip", onclick: go("room") }, "Room settings") : null));
 }
 
@@ -1059,6 +1096,11 @@ function rewardsScreen() {
 
 /** Host only: the links, and letting the guest move to a new phone. Nothing here touches scores. */
 function roomScreen() {
+  if (GUEST) return h("main", {}, header("Room settings", go("home")),
+    card(h("div", { class: "kicker" }, "INVITE LINK"), h("code", { class: "link" }, guestLink()), h("p", { class: "mute small" }, "Send this to your partner. The first phone that opens it takes the second seat."),
+      h("button", { class: "chip", onclick: shareGuest }, "Share link")),
+    card(h("div", { class: "kicker" }, "FREE ROOM"), h("p", { class: "mute small" }, "Free rooms keep no scores or history and end by themselves after 12 hours."),
+      h("button", { class: "chip", onclick: () => { if (confirm("End this room for both of you?")) set(R(), null); } }, "End room")));
   if (GROUP()) return h("main", {}, header("Room settings", go("home")),
     card(h("div", { class: "kicker" }, "GUEST LINK"), h("code", { class: "link" }, guestLink()), h("p", { class: "mute small" }, "Everyone uses this link with the room password. Tell them the password separately."),
       h("button", { class: "chip", onclick: shareGuest }, "Share guest link")),
@@ -1082,5 +1124,6 @@ function roomScreen() {
 // Start only after everything above exists.
 if (location.hash === "#new") ownerOnly();
 else if (params.get("room")) oldLinkScreen();
+else if (GUEST) openGuest();
 else if (!roomId) landing();
 else openRoom();

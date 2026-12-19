@@ -26,6 +26,13 @@ game live. Site: https://shup01121999.github.io/shubh-games/
   take the first free seat; the host can free a seat. Group games: Book Role-play and Group Discussion (they work in
   duo rooms too). A group game is for whoever is here when it starts; the next player marks the speaker.
 
+## Free rooms (anyone)
+- The home page has **Start a free room**: anyone can play with a partner, no password or account. The link
+  (`#g=<code>`) seats the second phone.
+- Free rooms keep no scores, history, streaks or rewards. A player can tap **End room**, a phone that starts a new
+  free room ends its previous one, and rooms older than 12 hours are wiped when next opened. Data lives at `guest/<code>`, limited to meta, two players and the live game.
+- Shubham's own rooms (above) are unchanged.
+
 ## Fair play
 - Every game opens on a **How to play** screen (rules, points, why it helps, the record to beat). It starts only when
   **both** players tap Ready, then a 3-2-1 countdown on both phones.
