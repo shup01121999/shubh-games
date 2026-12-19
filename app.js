@@ -799,7 +799,8 @@ function landing() {
     h("p", { class: "mute" }, "English speaking games for two: IELTS and TOEFL practice on a call."),
     h("input", { id: "jl", placeholder: "Paste your room link" }),
     h("div", { id: "err", class: "err" }),
-    h("button", { class: "primary", onclick: open }, "Open")));
+    h("button", { class: "primary", onclick: open }, "Open"),
+    h("p", { class: "mute" }, "Want to play? Ask Shubham for a room link and its password.")));
 }
 
 function oldLinkScreen() {
